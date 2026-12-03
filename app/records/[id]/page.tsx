@@ -5,7 +5,7 @@ import { getStore } from "@/lib/store";
 import { loadAll } from "@/components/data";
 import { recordPending, sumActivePayments } from "@/lib/calc";
 import { formatDate, formatPKR } from "@/lib/format";
-import { FINANCE_TYPE_LABELS } from "@/lib/types";
+import { FINANCE_TYPE_LABELS, DATE_TYPE_LABELS } from "@/lib/types";
 import { updateDueDate } from "@/app/actions/finance";
 import DeleteButton from "@/components/DeleteButton";
 import EditRecordForm from "@/components/EditRecordForm";
@@ -115,6 +115,52 @@ export default async function RecordDetailPage({
               <strong>Combined total:</strong> {formatPKR(record.total_amount)}
             </p>
           )}
+          {(() => {
+            const lines: Array<[string, string]> = [];
+            const add = (label: string, value: string | number | null) => {
+              if (value !== null && value !== "") lines.push([label, String(value)]);
+            };
+            const passengers = [
+              record.adults != null ? `${record.adults} adult` : null,
+              record.children != null ? `${record.children} child` : null,
+              record.infants != null ? `${record.infants} infant` : null,
+            ]
+              .filter(Boolean)
+              .join(", ");
+            add("Passenger name", record.passenger_name);
+            add("PNR No", record.pnr_no);
+            add("Ticket No", record.ticket_no);
+            add("Sector", record.sector);
+            add("Airline", record.airline);
+            add("Passengers", passengers || null);
+            add("Total passengers", record.total_passengers);
+            add("Country", record.country);
+            add("Package duration", record.package_duration);
+            add("Transport", record.transport);
+            add("Makkah hotel", record.makkah_hotel);
+            add("Madina hotel", record.madina_hotel);
+            add(
+              "Date type",
+              record.date_type ? DATE_TYPE_LABELS[record.date_type] : null,
+            );
+            add("Travel date", record.travel_date ? formatDate(record.travel_date) : null);
+            add("Flight date", record.flight_date ? formatDate(record.flight_date) : null);
+            add(
+              record.type === "umrah" ? "Flight return date" : "Return date",
+              record.return_date ? formatDate(record.return_date) : null,
+            );
+            if (lines.length === 0) return null;
+            return (
+              <p>
+                {lines.map(([label, value], i) => (
+                  <span key={label}>
+                    {i > 0 && <br />}
+                    <strong>{label}:</strong> {value}
+                  </span>
+                ))}
+              </p>
+            );
+          })()}
           <p>
             <strong>Status:</strong>{" "}
             <span

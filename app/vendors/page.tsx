@@ -78,8 +78,11 @@ export default async function VendorsPage() {
                     <td>
                       <Link href={`/vendors/${v.id}`}>{v.name}</Link>
                     </td>
-                    <td>{v.company_name ?? "—"}</td>
-                    <td>{v.phone ?? "—"}</td>
+                    <td>
+                      {v.company_name ?? "—"}
+                      {v.city && <div className="muted">{v.city}</div>}
+                    </td>
+                    <td>{v.phone ?? v.mobile ?? "—"}</td>
                     <td className="num">{formatPKR(totals.cost)}</td>
                     <td className="num">{formatPKR(totals.paid)}</td>
                     <td className="num">{formatPKR(pending)}</td>

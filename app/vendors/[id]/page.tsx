@@ -51,6 +51,31 @@ export default async function VendorDetailPage({
         {vendor.phone ? ` — ${vendor.phone}` : ""}
       </p>
 
+      {(vendor.mobile || vendor.email || vendor.city || vendor.office_address) && (
+        <div className="card" style={{ marginBottom: 16 }}>
+          {vendor.mobile && (
+            <p>
+              <strong>Mobile:</strong> {vendor.mobile}
+            </p>
+          )}
+          {vendor.email && (
+            <p>
+              <strong>Email:</strong> {vendor.email}
+            </p>
+          )}
+          {vendor.city && (
+            <p>
+              <strong>City:</strong> {vendor.city}
+            </p>
+          )}
+          {vendor.office_address && (
+            <p>
+              <strong>Office address:</strong> {vendor.office_address}
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="stat-grid">
         <div className="card">
           <div className="stat-label">Total cost</div>

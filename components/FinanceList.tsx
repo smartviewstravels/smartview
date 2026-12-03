@@ -36,7 +36,9 @@ export default function FinanceList({
   const query = q.trim().toLowerCase();
   const filtered = query
     ? records.filter((r) =>
-        r.customer?.name.toLowerCase().includes(query),
+        [r.customer?.name, r.passenger_name, r.pnr_no, r.ticket_no, r.sector]
+          .filter(Boolean)
+          .some((v) => (v as string).toLowerCase().includes(query)),
       )
     : records;
 
@@ -54,8 +56,8 @@ export default function FinanceList({
             type="search"
             name="q"
             defaultValue={q}
-            placeholder="Search by customer name"
-            aria-label="Search by customer name"
+            placeholder="Search name, PNR, sector"
+            aria-label="Search by customer name, PNR or sector"
           />
         </form>
         <RecordForm type={type} customers={customers} vendors={vendors} />
@@ -92,6 +94,19 @@ export default function FinanceList({
                         {formatPKR(r.ticket_amount ?? 0)}
                       </div>
                     )}
+                    {(() => {
+                      const bits = [
+                        r.pnr_no ? `PNR ${r.pnr_no}` : null,
+                        r.sector,
+                        r.travel_date
+                          ? `Travel ${formatDate(r.travel_date)}`
+                          : null,
+                        r.type === "tour" ? r.country : null,
+                      ].filter(Boolean);
+                      return bits.length > 0 ? (
+                        <div className="muted">{bits.join(" • ")}</div>
+                      ) : null;
+                    })()}
                   </td>
                   {type === "tour" && <td>{r.tour_name ?? "—"}</td>}
                   <td className="num">{formatPKR(r.total_amount)}</td>
