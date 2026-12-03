@@ -104,6 +104,60 @@ export default function VendorForm({ vendor }: VendorFormProps) {
                 </div>
               </div>
 
+              <div className="form-row">
+                <div className="field">
+                  <label htmlFor={`vendor-mobile-${idSuffix}`}>
+                    Mobile no (optional)
+                  </label>
+                  <input
+                    id={`vendor-mobile-${idSuffix}`}
+                    name="mobile"
+                    type="tel"
+                    defaultValue={vendor?.mobile ?? ""}
+                    placeholder="03xx-xxxxxxx"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={`vendor-email-${idSuffix}`}>
+                    Email address (optional)
+                  </label>
+                  <input
+                    id={`vendor-email-${idSuffix}`}
+                    name="email"
+                    type="email"
+                    defaultValue={vendor?.email ?? ""}
+                    placeholder="name@example.com"
+                  />
+                </div>
+              </div>
+
+              <div className="form-row">
+                <div className="field">
+                  <label htmlFor={`vendor-city-${idSuffix}`}>
+                    City (optional)
+                  </label>
+                  <input
+                    id={`vendor-city-${idSuffix}`}
+                    name="city"
+                    type="text"
+                    defaultValue={vendor?.city ?? ""}
+                    placeholder="City name"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={`vendor-office-${idSuffix}`}>
+                    Office address (optional)
+                  </label>
+                  <input
+                    id={`vendor-office-${idSuffix}`}
+                    name="office_address"
+                    type="text"
+                    defaultValue={vendor?.office_address ?? ""}
+                    placeholder="Office address"
+                  />
+                </div>
+              </div>
+
               <button type="submit" className="btn btn-primary" disabled={pending}>
                 {pending
                   ? "Saving..."

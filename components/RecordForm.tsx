@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { createRecord } from "@/app/actions/finance";
+import RecordDetailsFields from "@/components/RecordDetailsFields";
 import type { Customer, FinanceType, Vendor } from "@/lib/types";
 import { FINANCE_TYPE_LABELS } from "@/lib/types";
 import { todayPKT } from "@/lib/format";
@@ -206,6 +207,11 @@ export default function RecordForm({ type, customers, vendors }: RecordFormProps
                   />
                 </div>
               )}
+
+              <p style={{ margin: "16px 0 8px" }}>
+                <strong>Booking details (optional)</strong>
+              </p>
+              <RecordDetailsFields type={type} idPrefix="add" />
 
               <div className="field">
                 <label htmlFor="next_payment_date">

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { updateRecord } from "@/app/actions/finance";
+import RecordDetailsFields from "@/components/RecordDetailsFields";
 import type { Customer, FinanceRecord, Vendor } from "@/lib/types";
 import { FINANCE_TYPE_LABELS } from "@/lib/types";
 
@@ -167,6 +168,15 @@ export default function EditRecordForm({
                   />
                 </div>
               )}
+
+              <p style={{ margin: "16px 0 8px" }}>
+                <strong>Booking details (optional)</strong>
+              </p>
+              <RecordDetailsFields
+                type={record.type}
+                record={record}
+                idPrefix={`edit-${record.id}`}
+              />
 
               <div className="field">
                 <label htmlFor={`edit-due-${record.id}`}>
