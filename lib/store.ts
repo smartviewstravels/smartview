@@ -17,6 +17,7 @@ import path from "path";
 import { randomUUID } from "crypto";
 import type {
   Customer,
+  DateType,
   Expense,
   ExpenseCategory,
   FinanceRecord,
@@ -53,6 +54,26 @@ export interface CreateRecordInput {
   vendor_id?: string | null;
   vendor_reference?: string | null;
   vendor_cost?: number | null;
+  // Booking details (all optional; forms send only the ones their
+  // record type uses).
+  passenger_name?: string | null;
+  pnr_no?: string | null;
+  ticket_no?: string | null;
+  sector?: string | null;
+  airline?: string | null;
+  adults?: number | null;
+  children?: number | null;
+  infants?: number | null;
+  total_passengers?: number | null;
+  package_duration?: string | null;
+  transport?: string | null;
+  makkah_hotel?: string | null;
+  madina_hotel?: string | null;
+  travel_date?: string | null;
+  flight_date?: string | null;
+  return_date?: string | null;
+  date_type?: DateType | null;
+  country?: string | null;
 }
 
 export interface AddPaymentInput {
@@ -116,6 +137,24 @@ export interface Store {
       vendor_id?: string | null;
       vendor_reference?: string | null;
       vendor_cost?: number | null;
+      passenger_name?: string | null;
+      pnr_no?: string | null;
+      ticket_no?: string | null;
+      sector?: string | null;
+      airline?: string | null;
+      adults?: number | null;
+      children?: number | null;
+      infants?: number | null;
+      total_passengers?: number | null;
+      package_duration?: string | null;
+      transport?: string | null;
+      makkah_hotel?: string | null;
+      madina_hotel?: string | null;
+      travel_date?: string | null;
+      flight_date?: string | null;
+      return_date?: string | null;
+      date_type?: DateType | null;
+      country?: string | null;
     },
   ): Promise<FinanceRecord>;
   /**
@@ -168,19 +207,27 @@ export interface Store {
     name: string;
     company_name?: string | null;
     phone?: string | null;
+    email?: string | null;
+    city?: string | null;
+    mobile?: string | null;
+    office_address?: string | null;
   }): Promise<Vendor>;
   /**
    * Delete a vendor. Refuses when the vendor still has finance
    * records — delete those first, so no record loses its vendor.
    */
   deleteVendor(id: string): Promise<void>;
-  /** Edit a vendor (name, company name, phone). */
+  /** Edit a vendor (name, company name, phone, email, city, mobile, office address). */
   updateVendor(
     id: string,
     data: {
       name: string;
       company_name?: string | null;
       phone?: string | null;
+      email?: string | null;
+      city?: string | null;
+      mobile?: string | null;
+      office_address?: string | null;
     },
   ): Promise<Vendor>;
 
@@ -248,6 +295,79 @@ export async function writeLocalDb(db: LocalDb): Promise<void> {
 
 function nowISO(): string {
   return new Date().toISOString();
+}
+
+/**
+ * Fill booking-detail fields with null when a stored row predates them
+ * (old local db.json rows, or a Supabase table the fields SQL has not
+ * reached yet), so the rest of the app always sees the full shape.
+ */
+function normalizeRecord(row: FinanceRecord): FinanceRecord {
+  return {
+    ...row,
+    passenger_name: row.passenger_name ?? null,
+    pnr_no: row.pnr_no ?? null,
+    ticket_no: row.ticket_no ?? null,
+    sector: row.sector ?? null,
+    airline: row.airline ?? null,
+    adults: row.adults ?? null,
+    children: row.children ?? null,
+    infants: row.infants ?? null,
+    total_passengers: row.total_passengers ?? null,
+    package_duration: row.package_duration ?? null,
+    transport: row.transport ?? null,
+    makkah_hotel: row.makkah_hotel ?? null,
+    madina_hotel: row.madina_hotel ?? null,
+    travel_date: row.travel_date ?? null,
+    flight_date: row.flight_date ?? null,
+    return_date: row.return_date ?? null,
+    date_type: row.date_type ?? null,
+    country: row.country ?? null,
+  };
+}
+
+function normalizeVendor(row: Vendor): Vendor {
+  return {
+    ...row,
+    email: row.email ?? null,
+    city: row.city ?? null,
+    mobile: row.mobile ?? null,
+    office_address: row.office_address ?? null,
+  };
+}
+
+/** True when Supabase rejected a write because a booking-detail column
+ *  does not exist yet (the fields SQL has not run on that database). */
+function isMissingColumnError(error: { code?: string; message?: string }): boolean {
+  if (error.code === "PGRST204" || error.code === "42703") return true;
+  const msg = (error.message ?? "").toLowerCase();
+  return msg.includes("column") && (msg.includes("does not exist") || msg.includes("could not find"));
+}
+
+/** Record columns that existed before the booking-detail fields. */
+const LEGACY_RECORD_KEYS = [
+  "customer_id",
+  "type",
+  "tour_name",
+  "total_amount",
+  "umrah_amount",
+  "ticket_amount",
+  "next_payment_date",
+  "vendor_id",
+  "vendor_reference",
+  "vendor_cost",
+  "status",
+  "updated_at",
+] as const;
+
+function legacyRecordSubset(
+  row: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of LEGACY_RECORD_KEYS) {
+    if (key in row) out[key] = row[key];
+  }
+  return out;
 }
 
 class LocalStore implements Store {
@@ -320,13 +440,15 @@ class LocalStore implements Store {
       ? db.finance_records.filter((r) => r.type === type)
       : db.finance_records;
     return rows
+      .map(normalizeRecord)
       .slice()
       .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
   }
 
   async getRecord(id: string): Promise<FinanceRecord | null> {
     const db = await readLocalDb();
-    return db.finance_records.find((r) => r.id === id) ?? null;
+    const row = db.finance_records.find((r) => r.id === id);
+    return row ? normalizeRecord(row) : null;
   }
 
   async createRecord(data: CreateRecordInput): Promise<FinanceRecord> {
@@ -389,6 +511,24 @@ class LocalStore implements Store {
       vendor_id?: string | null;
       vendor_reference?: string | null;
       vendor_cost?: number | null;
+      passenger_name?: string | null;
+      pnr_no?: string | null;
+      ticket_no?: string | null;
+      sector?: string | null;
+      airline?: string | null;
+      adults?: number | null;
+      children?: number | null;
+      infants?: number | null;
+      total_passengers?: number | null;
+      package_duration?: string | null;
+      transport?: string | null;
+      makkah_hotel?: string | null;
+      madina_hotel?: string | null;
+      travel_date?: string | null;
+      flight_date?: string | null;
+      return_date?: string | null;
+      date_type?: DateType | null;
+      country?: string | null;
     },
   ): Promise<FinanceRecord> {
     const db = await readLocalDb();
@@ -465,10 +605,44 @@ class LocalStore implements Store {
       record.vendor_reference = data.vendor_reference?.trim() || null;
     if (data.vendor_cost !== undefined)
       record.vendor_cost = data.vendor_cost;
+    // Booking details: applied only when sent, so an edit form without
+    // them never wipes stored details.
+    if (data.passenger_name !== undefined)
+      record.passenger_name = data.passenger_name?.trim() || null;
+    if (data.pnr_no !== undefined)
+      record.pnr_no = data.pnr_no?.trim() || null;
+    if (data.ticket_no !== undefined)
+      record.ticket_no = data.ticket_no?.trim() || null;
+    if (data.sector !== undefined)
+      record.sector = data.sector?.trim() || null;
+    if (data.airline !== undefined)
+      record.airline = data.airline?.trim() || null;
+    if (data.adults !== undefined) record.adults = data.adults;
+    if (data.children !== undefined) record.children = data.children;
+    if (data.infants !== undefined) record.infants = data.infants;
+    if (data.total_passengers !== undefined)
+      record.total_passengers = data.total_passengers;
+    if (data.package_duration !== undefined)
+      record.package_duration = data.package_duration?.trim() || null;
+    if (data.transport !== undefined)
+      record.transport = data.transport?.trim() || null;
+    if (data.makkah_hotel !== undefined)
+      record.makkah_hotel = data.makkah_hotel?.trim() || null;
+    if (data.madina_hotel !== undefined)
+      record.madina_hotel = data.madina_hotel?.trim() || null;
+    if (data.travel_date !== undefined)
+      record.travel_date = data.travel_date || null;
+    if (data.flight_date !== undefined)
+      record.flight_date = data.flight_date || null;
+    if (data.return_date !== undefined)
+      record.return_date = data.return_date || null;
+    if (data.date_type !== undefined) record.date_type = data.date_type;
+    if (data.country !== undefined)
+      record.country = data.country?.trim() || null;
     record.updated_at = nowISO();
     syncRecordStatus(db, record);
     await writeLocalDb(db);
-    return record;
+    return normalizeRecord(record);
   }
 
   async listPayments(recordId?: string): Promise<Payment[]> {
@@ -538,18 +712,26 @@ class LocalStore implements Store {
 
   async listVendors(): Promise<Vendor[]> {
     const db = await readLocalDb();
-    return db.vendors.slice().sort((a, b) => a.name.localeCompare(b.name));
+    return db.vendors
+      .map(normalizeVendor)
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   async getVendor(id: string): Promise<Vendor | null> {
     const db = await readLocalDb();
-    return db.vendors.find((v) => v.id === id) ?? null;
+    const row = db.vendors.find((v) => v.id === id);
+    return row ? normalizeVendor(row) : null;
   }
 
   async createVendor(data: {
     name: string;
     company_name?: string | null;
     phone?: string | null;
+    email?: string | null;
+    city?: string | null;
+    mobile?: string | null;
+    office_address?: string | null;
   }): Promise<Vendor> {
     const db = await readLocalDb();
     const vendor: Vendor = {
@@ -557,6 +739,10 @@ class LocalStore implements Store {
       name: data.name.trim(),
       company_name: data.company_name?.trim() || null,
       phone: data.phone?.trim() || null,
+      email: data.email?.trim() || null,
+      city: data.city?.trim() || null,
+      mobile: data.mobile?.trim() || null,
+      office_address: data.office_address?.trim() || null,
       created_at: nowISO(),
       updated_at: nowISO(),
     };
@@ -584,6 +770,10 @@ class LocalStore implements Store {
       name: string;
       company_name?: string | null;
       phone?: string | null;
+      email?: string | null;
+      city?: string | null;
+      mobile?: string | null;
+      office_address?: string | null;
     },
   ): Promise<Vendor> {
     const db = await readLocalDb();
@@ -592,9 +782,13 @@ class LocalStore implements Store {
     vendor.name = data.name.trim();
     vendor.company_name = data.company_name?.trim() || null;
     vendor.phone = data.phone?.trim() || null;
+    vendor.email = data.email?.trim() || null;
+    vendor.city = data.city?.trim() || null;
+    vendor.mobile = data.mobile?.trim() || null;
+    vendor.office_address = data.office_address?.trim() || null;
     vendor.updated_at = nowISO();
     await writeLocalDb(db);
-    return vendor;
+    return normalizeVendor(vendor);
   }
 
   async listVendorPayments(recordId?: string): Promise<VendorPayment[]> {
@@ -753,6 +947,28 @@ function buildRecord(data: CreateRecordInput): FinanceRecord {
   const vendor_id = data.vendor_id || null;
   const vendor_reference = data.vendor_reference?.trim() || null;
   const vendor_cost = data.vendor_cost ?? null;
+  // Booking details: trimmed text or null, counts as given (the action
+  // layer validates them before they reach the store).
+  const details = {
+    passenger_name: data.passenger_name?.trim() || null,
+    pnr_no: data.pnr_no?.trim() || null,
+    ticket_no: data.ticket_no?.trim() || null,
+    sector: data.sector?.trim() || null,
+    airline: data.airline?.trim() || null,
+    adults: data.adults ?? null,
+    children: data.children ?? null,
+    infants: data.infants ?? null,
+    total_passengers: data.total_passengers ?? null,
+    package_duration: data.package_duration?.trim() || null,
+    transport: data.transport?.trim() || null,
+    makkah_hotel: data.makkah_hotel?.trim() || null,
+    madina_hotel: data.madina_hotel?.trim() || null,
+    travel_date: data.travel_date || null,
+    flight_date: data.flight_date || null,
+    return_date: data.return_date || null,
+    date_type: data.date_type ?? null,
+    country: data.country?.trim() || null,
+  };
   if (data.type === "combined") {
     const umrah = data.umrah_amount ?? 0;
     const ticket = data.ticket_amount ?? 0;
@@ -772,6 +988,7 @@ function buildRecord(data: CreateRecordInput): FinanceRecord {
       vendor_id,
       vendor_reference,
       vendor_cost,
+      ...details,
       status: "open",
       created_at: nowISO(),
       updated_at: nowISO(),
@@ -791,6 +1008,7 @@ function buildRecord(data: CreateRecordInput): FinanceRecord {
     vendor_id,
     vendor_reference,
     vendor_cost,
+    ...details,
     status: "open",
     created_at: nowISO(),
     updated_at: nowISO(),
@@ -943,7 +1161,7 @@ class SupabaseStore implements Store {
     if (type) q = q.eq("type", type);
     const { data, error } = await q;
     if (error) throw new Error(error.message);
-    return (data ?? []) as FinanceRecord[];
+    return ((data ?? []) as FinanceRecord[]).map(normalizeRecord);
   }
 
   async getRecord(id: string): Promise<FinanceRecord | null> {
@@ -953,7 +1171,7 @@ class SupabaseStore implements Store {
       .eq("id", id)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    return (data as FinanceRecord | null) ?? null;
+    return data ? normalizeRecord(data as FinanceRecord) : null;
   }
 
   async createRecord(data: CreateRecordInput): Promise<FinanceRecord> {
@@ -963,13 +1181,23 @@ class SupabaseStore implements Store {
     void id;
     void created_at;
     void updated_at;
-    const { data: row, error } = await supabaseAdmin()
+    const sb = supabaseAdmin();
+    let { data: row, error } = await sb
       .from("finance_records")
       .insert(insert)
       .select("*")
       .single();
+    if (error && isMissingColumnError(error)) {
+      // The booking-detail columns are not on this database yet (fields
+      // SQL not run) — save the record without them rather than fail.
+      ({ data: row, error } = await sb
+        .from("finance_records")
+        .insert(legacyRecordSubset(insert as Record<string, unknown>))
+        .select("*")
+        .single());
+    }
     if (error) throw new Error(error.message);
-    return row as FinanceRecord;
+    return normalizeRecord(row as FinanceRecord);
   }
 
   async updateRecordDueDate(
@@ -1033,6 +1261,24 @@ class SupabaseStore implements Store {
       vendor_id?: string | null;
       vendor_reference?: string | null;
       vendor_cost?: number | null;
+      passenger_name?: string | null;
+      pnr_no?: string | null;
+      ticket_no?: string | null;
+      sector?: string | null;
+      airline?: string | null;
+      adults?: number | null;
+      children?: number | null;
+      infants?: number | null;
+      total_passengers?: number | null;
+      package_duration?: string | null;
+      transport?: string | null;
+      makkah_hotel?: string | null;
+      madina_hotel?: string | null;
+      travel_date?: string | null;
+      flight_date?: string | null;
+      return_date?: string | null;
+      date_type?: DateType | null;
+      country?: string | null;
     },
   ): Promise<FinanceRecord> {
     const record = await this.getRecord(id);
@@ -1107,16 +1353,57 @@ class SupabaseStore implements Store {
       patch.vendor_reference = data.vendor_reference?.trim() || null;
     if (data.vendor_cost !== undefined)
       patch.vendor_cost = data.vendor_cost;
+    // Booking details: applied only when sent.
+    if (data.passenger_name !== undefined)
+      patch.passenger_name = data.passenger_name?.trim() || null;
+    if (data.pnr_no !== undefined) patch.pnr_no = data.pnr_no?.trim() || null;
+    if (data.ticket_no !== undefined)
+      patch.ticket_no = data.ticket_no?.trim() || null;
+    if (data.sector !== undefined) patch.sector = data.sector?.trim() || null;
+    if (data.airline !== undefined)
+      patch.airline = data.airline?.trim() || null;
+    if (data.adults !== undefined) patch.adults = data.adults;
+    if (data.children !== undefined) patch.children = data.children;
+    if (data.infants !== undefined) patch.infants = data.infants;
+    if (data.total_passengers !== undefined)
+      patch.total_passengers = data.total_passengers;
+    if (data.package_duration !== undefined)
+      patch.package_duration = data.package_duration?.trim() || null;
+    if (data.transport !== undefined)
+      patch.transport = data.transport?.trim() || null;
+    if (data.makkah_hotel !== undefined)
+      patch.makkah_hotel = data.makkah_hotel?.trim() || null;
+    if (data.madina_hotel !== undefined)
+      patch.madina_hotel = data.madina_hotel?.trim() || null;
+    if (data.travel_date !== undefined)
+      patch.travel_date = data.travel_date || null;
+    if (data.flight_date !== undefined)
+      patch.flight_date = data.flight_date || null;
+    if (data.return_date !== undefined)
+      patch.return_date = data.return_date || null;
+    if (data.date_type !== undefined) patch.date_type = data.date_type;
+    if (data.country !== undefined)
+      patch.country = data.country?.trim() || null;
     patch.updated_at = new Date().toISOString();
-    const { data: row, error } = await supabaseAdmin()
+    const sb = supabaseAdmin();
+    let { data: row, error } = await sb
       .from("finance_records")
       .update(patch)
       .eq("id", id)
       .select("*")
       .single();
+    if (error && isMissingColumnError(error)) {
+      // Booking-detail columns not on this database yet — save the rest.
+      ({ data: row, error } = await sb
+        .from("finance_records")
+        .update(legacyRecordSubset(patch))
+        .eq("id", id)
+        .select("*")
+        .single());
+    }
     if (error) throw new Error(error.message);
     await this.syncStatus(id);
-    return (await this.getRecord(id)) ?? (row as FinanceRecord);
+    return (await this.getRecord(id)) ?? normalizeRecord(row as FinanceRecord);
   }
 
   async listPayments(recordId?: string): Promise<Payment[]> {
@@ -1188,7 +1475,7 @@ class SupabaseStore implements Store {
       .select("*")
       .order("name", { ascending: true });
     if (error) throw new Error(error.message);
-    return (data ?? []) as Vendor[];
+    return ((data ?? []) as Vendor[]).map(normalizeVendor);
   }
 
   async getVendor(id: string): Promise<Vendor | null> {
@@ -1198,25 +1485,48 @@ class SupabaseStore implements Store {
       .eq("id", id)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    return (data as Vendor | null) ?? null;
+    return data ? normalizeVendor(data as Vendor) : null;
   }
 
   async createVendor(data: {
     name: string;
     company_name?: string | null;
     phone?: string | null;
+    email?: string | null;
+    city?: string | null;
+    mobile?: string | null;
+    office_address?: string | null;
   }): Promise<Vendor> {
-    const { data: row, error } = await supabaseAdmin()
+    const sb = supabaseAdmin();
+    const insert = {
+      name: data.name.trim(),
+      company_name: data.company_name?.trim() || null,
+      phone: data.phone?.trim() || null,
+      email: data.email?.trim() || null,
+      city: data.city?.trim() || null,
+      mobile: data.mobile?.trim() || null,
+      office_address: data.office_address?.trim() || null,
+    };
+    let { data: row, error } = await sb
       .from("vendors")
-      .insert({
-        name: data.name.trim(),
-        company_name: data.company_name?.trim() || null,
-        phone: data.phone?.trim() || null,
-      })
+      .insert(insert)
       .select("*")
       .single();
+    if (error && isMissingColumnError(error)) {
+      // Contact-detail columns not on this database yet — save the rest.
+      const { email, city, mobile, office_address, ...legacy } = insert;
+      void email;
+      void city;
+      void mobile;
+      void office_address;
+      ({ data: row, error } = await sb
+        .from("vendors")
+        .insert(legacy)
+        .select("*")
+        .single());
+    }
     if (error) throw new Error(error.message);
-    return row as Vendor;
+    return normalizeVendor(row as Vendor);
   }
 
   async deleteVendor(id: string): Promise<void> {
@@ -1244,21 +1554,44 @@ class SupabaseStore implements Store {
       name: string;
       company_name?: string | null;
       phone?: string | null;
+      email?: string | null;
+      city?: string | null;
+      mobile?: string | null;
+      office_address?: string | null;
     },
   ): Promise<Vendor> {
-    const { data: row, error } = await supabaseAdmin()
+    const sb = supabaseAdmin();
+    const patch = {
+      name: data.name.trim(),
+      company_name: data.company_name?.trim() || null,
+      phone: data.phone?.trim() || null,
+      email: data.email?.trim() || null,
+      city: data.city?.trim() || null,
+      mobile: data.mobile?.trim() || null,
+      office_address: data.office_address?.trim() || null,
+      updated_at: new Date().toISOString(),
+    };
+    let { data: row, error } = await sb
       .from("vendors")
-      .update({
-        name: data.name.trim(),
-        company_name: data.company_name?.trim() || null,
-        phone: data.phone?.trim() || null,
-        updated_at: new Date().toISOString(),
-      })
+      .update(patch)
       .eq("id", id)
       .select("*")
       .single();
+    if (error && isMissingColumnError(error)) {
+      const { email, city, mobile, office_address, ...legacy } = patch;
+      void email;
+      void city;
+      void mobile;
+      void office_address;
+      ({ data: row, error } = await sb
+        .from("vendors")
+        .update(legacy)
+        .eq("id", id)
+        .select("*")
+        .single());
+    }
     if (error) throw new Error(error.message);
-    return row as Vendor;
+    return normalizeVendor(row as Vendor);
   }
 
   async listVendorPayments(recordId?: string): Promise<VendorPayment[]> {

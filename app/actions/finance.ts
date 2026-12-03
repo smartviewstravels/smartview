@@ -12,9 +12,11 @@ import { getStore } from "@/lib/store";
 import { requireAdmin } from "@/lib/auth";
 import { todayPKT } from "@/lib/format";
 import {
+  DATE_TYPES,
   EXPENSE_CATEGORIES,
   FINANCE_TYPES,
   PAYMENT_METHODS,
+  type DateType,
   type ExpenseCategory,
   type FinanceType,
   type PaymentMethod,
@@ -48,6 +50,130 @@ function isDate(value: string): boolean {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "Something went wrong.";
+}
+
+/** Optional text field: trimmed value or null. */
+function optText(formData: FormData, key: string): string | null {
+  return str(formData, key) || null;
+}
+
+/** Optional whole-number count (passengers). Empty = null. */
+function optCount(
+  formData: FormData,
+  key: string,
+  label: string,
+): { value: number | null; error?: string } {
+  const raw = str(formData, key);
+  if (!raw) return { value: null };
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    return { value: null, error: `${label} must be a whole number, zero or more.` };
+  }
+  return { value: n };
+}
+
+/** Optional YYYY-MM-DD date field. Empty = null. */
+function optDate(
+  formData: FormData,
+  key: string,
+  label: string,
+): { value: string | null; error?: string } {
+  const raw = str(formData, key);
+  if (!raw) return { value: null };
+  if (!isDate(raw)) return { value: null, error: `${label} must be a valid date.` };
+  return { value: raw };
+}
+
+/** Booking-detail fields, typed to match the store inputs. */
+interface RecordDetails {
+  passenger_name?: string | null;
+  pnr_no?: string | null;
+  ticket_no?: string | null;
+  sector?: string | null;
+  airline?: string | null;
+  adults?: number | null;
+  children?: number | null;
+  infants?: number | null;
+  total_passengers?: number | null;
+  package_duration?: string | null;
+  transport?: string | null;
+  makkah_hotel?: string | null;
+  madina_hotel?: string | null;
+  travel_date?: string | null;
+  flight_date?: string | null;
+  return_date?: string | null;
+  date_type?: DateType | null;
+  country?: string | null;
+}
+
+/**
+ * Booking-detail fields for one record type (all optional). Each form
+ * sends only its type's fields; anything invalid fails with a plain
+ * message before anything is saved.
+ */
+function parseRecordDetails(
+  formData: FormData,
+  type: FinanceType,
+): { details?: RecordDetails; error?: string } {
+  const details: RecordDetails = {};
+
+  const counts: Array<["adults" | "children" | "infants", string]> = [
+    ["adults", "Adults"],
+    ["children", "Children"],
+    ["infants", "Infants"],
+  ];
+  const dates: Array<
+    ["travel_date" | "flight_date" | "return_date", string]
+  > = [
+    ["travel_date", "Travel date"],
+    ["flight_date", "Flight date"],
+    ["return_date", "Return date"],
+  ];
+
+  if (type === "ticket" || type === "combined") {
+    details.pnr_no = optText(formData, "pnr_no");
+    details.sector = optText(formData, "sector");
+    details.airline = optText(formData, "airline");
+  }
+  if (type === "ticket") {
+    details.ticket_no = optText(formData, "ticket_no");
+  }
+  if (type === "combined") {
+    details.passenger_name = optText(formData, "passenger_name");
+  }
+  if (type === "umrah" || type === "combined" || type === "tour") {
+    for (const [key, label] of counts) {
+      const parsed = optCount(formData, key, label);
+      if (parsed.error) return { error: parsed.error };
+      details[key] = parsed.value;
+    }
+  }
+  if (type === "umrah" || type === "combined") {
+    details.package_duration = optText(formData, "package_duration");
+    details.makkah_hotel = optText(formData, "makkah_hotel");
+    details.madina_hotel = optText(formData, "madina_hotel");
+    const dateType = str(formData, "date_type");
+    if (dateType && !DATE_TYPES.includes(dateType as DateType)) {
+      return { error: "Please choose a valid date type." };
+    }
+    details.date_type = dateType ? (dateType as DateType) : null;
+    for (const [key, label] of dates) {
+      if (type === "combined" && key === "flight_date") continue;
+      const parsed = optDate(formData, key, label);
+      if (parsed.error) return { error: parsed.error };
+      details[key] = parsed.value;
+    }
+  }
+  if (type === "umrah") {
+    details.transport = optText(formData, "transport");
+  }
+  if (type === "tour") {
+    details.country = optText(formData, "country");
+    const total = optCount(formData, "total_passengers", "Total passengers");
+    if (total.error) return { error: total.error };
+    details.total_passengers = total.value;
+  }
+  return { details };
 }
 
 /** Revalidate every page that shows this record type. */
@@ -177,6 +303,10 @@ export async function createRecord(formData: FormData): Promise<ActionResult> {
       return fail("Tour / city name is required.");
     }
 
+    const parsedDetails = parseRecordDetails(formData, type);
+    if (parsedDetails.error) return fail(parsedDetails.error);
+    const details = parsedDetails.details ?? {};
+
     // Vendor (optional): empty id / cost = none. A chosen vendor must exist.
     const vendorId = str(formData, "vendor_id") || null;
     if (vendorId) {
@@ -212,6 +342,7 @@ export async function createRecord(formData: FormData): Promise<ActionResult> {
         vendor_id: vendorId,
         vendor_reference: str(formData, "vendor_reference") || null,
         vendor_cost: vendorCost,
+        ...details,
       });
       revalidateRecordPages(type, record.id);
       return { ok: true, id: record.id };
@@ -230,6 +361,7 @@ export async function createRecord(formData: FormData): Promise<ActionResult> {
       vendor_id: vendorId,
       vendor_reference: str(formData, "vendor_reference") || null,
       vendor_cost: vendorCost,
+      ...details,
     });
     revalidateRecordPages(type, record.id);
     return { ok: true, id: record.id };
@@ -371,6 +503,9 @@ export async function updateRecord(formData: FormData): Promise<ActionResult> {
     if (record.type === "tour" && !str(formData, "tour_name")) {
       return fail("Tour / city name is required.");
     }
+    const parsedDetails = parseRecordDetails(formData, record.type);
+    if (parsedDetails.error) return fail(parsedDetails.error);
+    const details = parsedDetails.details ?? {};
     // Vendor fields: only applied when the form sends them, so older
     // edit forms without vendor inputs never wipe vendor data.
     // Empty id / cost = none; a chosen vendor must exist.
@@ -415,6 +550,7 @@ export async function updateRecord(formData: FormData): Promise<ActionResult> {
         ticket_amount: ticket,
         next_payment_date: nextPaymentDate || null,
         ...vendorPatch,
+        ...details,
       });
     } else {
       const total = num(formData, "total_amount");
@@ -428,6 +564,7 @@ export async function updateRecord(formData: FormData): Promise<ActionResult> {
         total_amount: total,
         next_payment_date: nextPaymentDate || null,
         ...vendorPatch,
+        ...details,
       });
     }
     revalidateRecordPages(updated.type, updated.id);
@@ -452,6 +589,10 @@ export async function createVendor(
       name,
       company_name: str(formData, "company_name") || null,
       phone: str(formData, "phone") || null,
+      email: str(formData, "email") || null,
+      city: str(formData, "city") || null,
+      mobile: str(formData, "mobile") || null,
+      office_address: str(formData, "office_address") || null,
     });
     revalidatePath("/vendors");
     revalidatePath("/");
@@ -490,6 +631,10 @@ export async function updateVendor(
       name,
       company_name: str(formData, "company_name") || null,
       phone: str(formData, "phone") || null,
+      email: str(formData, "email") || null,
+      city: str(formData, "city") || null,
+      mobile: str(formData, "mobile") || null,
+      office_address: str(formData, "office_address") || null,
     });
     revalidatePath("/vendors");
     revalidatePath("/");

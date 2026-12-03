@@ -32,6 +32,16 @@ export const PAYMENT_METHODS: PaymentMethod[] = [
   "Other",
 ];
 
+/** Umrah date kind: a fixed group departure date, or a return-date package. */
+export type DateType = "fixed" | "return";
+
+export const DATE_TYPES: DateType[] = ["fixed", "return"];
+
+export const DATE_TYPE_LABELS: Record<DateType, string> = {
+  fixed: "Fixed date",
+  return: "Return date",
+};
+
 export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   "Office",
   "Transport",
@@ -68,6 +78,39 @@ export interface FinanceRecord {
   ticket_amount: number | null;
   /** YYYY-MM-DD. One next payment date per record. */
   next_payment_date: string | null;
+  // Booking details (added 2026-12-03, all optional). Which ones a form
+  // shows depends on the record type; unused ones stay null.
+  /** Passenger name. Used on combined records. */
+  passenger_name: string | null;
+  /** Airline PNR / booking reference. Ticket + combined. */
+  pnr_no: string | null;
+  /** Ticket number. Ticket only. */
+  ticket_no: string | null;
+  /** Route sector, e.g. "LHE-JED". Ticket + combined. */
+  sector: string | null;
+  /** Airline name. Ticket + combined. */
+  airline: string | null;
+  /** Passenger counts. Umrah, combined and tour. */
+  adults: number | null;
+  children: number | null;
+  infants: number | null;
+  /** Total passengers. Tour only. */
+  total_passengers: number | null;
+  /** Package length, e.g. "21 days". Umrah + combined. */
+  package_duration: string | null;
+  /** Ground transport, e.g. "Bus". Umrah only. */
+  transport: string | null;
+  /** Hotel names. Umrah + combined. */
+  makkah_hotel: string | null;
+  madina_hotel: string | null;
+  /** YYYY-MM-DD travel dates. Umrah + combined. */
+  travel_date: string | null;
+  flight_date: string | null;
+  return_date: string | null;
+  /** Fixed date or return-date package. Umrah + combined. */
+  date_type: DateType | null;
+  /** Destination country. Tour only. */
+  country: string | null;
   status: "open" | "paid";
   created_at: string;
   updated_at: string;
@@ -105,6 +148,10 @@ export interface Vendor {
   name: string;
   company_name: string | null;
   phone: string | null;
+  email: string | null;
+  city: string | null;
+  mobile: string | null;
+  office_address: string | null;
   created_at: string;
   updated_at: string;
 }
