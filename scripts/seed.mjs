@@ -39,6 +39,8 @@ function emptyDb() {
     finance_records: [],
     payments: [],
     expenses: [],
+    vendors: [],
+    vendor_payments: [],
     profiles: [],
     local_admin: null,
     sessions: [],
@@ -143,23 +145,73 @@ async function main() {
   const ticket = record(ahmed.id, "ticket", {
     total_amount: 100000,
     next_payment_date: addDays(today, 3), // due soon -> in reminders
+    pnr_no: "DEMO42",
+    ticket_no: "214-0000000001",
+    sector: "LHE-JED",
+    airline: "Demo Air",
   });
   const umrah = record(bilal.id, "umrah", {
     total_amount: 250000,
     next_payment_date: addDays(today, -2), // overdue -> in reminders
+    adults: 2,
+    children: 1,
+    infants: 0,
+    package_duration: "21 days",
+    transport: "Bus",
+    makkah_hotel: "Demo Makkah Hotel",
+    madina_hotel: "Demo Madina Hotel",
+    date_type: "fixed",
+    travel_date: addDays(today, 20),
+    flight_date: addDays(today, 20),
+    return_date: addDays(today, 41),
   });
   const combined = record(sana.id, "combined", {
     total_amount: 100000,
     umrah_amount: 80000,
     ticket_amount: 20000,
     next_payment_date: addDays(today, 5),
+    passenger_name: "Demo Passenger Sana",
+    pnr_no: "DEMO77",
+    sector: "KHI-MED",
+    airline: "Demo Air",
+    adults: 1,
+    children: 0,
+    infants: 0,
+    package_duration: "15 days",
+    makkah_hotel: "Demo Makkah Hotel",
+    madina_hotel: "Demo Madina Hotel",
+    date_type: "return",
+    travel_date: addDays(today, 15),
+    return_date: addDays(today, 30),
   });
   const tour = record(usman.id, "tour", {
     tour_name: "Demo Tour Lahore",
     total_amount: 150000,
     next_payment_date: addDays(today, 10), // outside the 7-day window
+    country: "Pakistan",
+    total_passengers: 4,
+    adults: 2,
+    children: 2,
+    infants: 0,
   });
   db.finance_records.push(ticket, umrah, combined, tour);
+
+  const demoVendor = {
+    id: randomUUID(),
+    name: "Demo Vendor",
+    company_name: "Demo Travels",
+    phone: "042-0000000",
+    email: "demo@vendor.example",
+    city: "Lahore",
+    mobile: "0300-0000009",
+    office_address: "Demo Office, Main Boulevard",
+    created_at: now(),
+    updated_at: now(),
+  };
+  db.vendors.push(demoVendor);
+  ticket.vendor_id = demoVendor.id;
+  ticket.vendor_reference = "DEMO-REF-1";
+  ticket.vendor_cost = 90000;
 
   db.payments.push(
     payment(ticket.id, 40000, today, "Cash"),
