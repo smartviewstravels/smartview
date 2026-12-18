@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { jsPDF } from "jspdf";
-import autoTable from "jspdf-autotable";
+// jsPDF (~450KB) is loaded lazily on Download/Share click only
+// (speed): the statement page itself must open light.
 import { formatDate } from "@/lib/format";
 import type { LedgerData, LedgerRow } from "@/lib/ledger";
 
@@ -34,7 +34,12 @@ function slug(name: string): string {
     .slice(0, 40);
 }
 
-async function logoDataUrl(): Promise<string> {
+let logoCache: Promise<string> | null = null;
+function logoDataUrl(): Promise<string> {
+  logoCache ??= loadLogoDataUrl();
+  return logoCache;
+}
+async function loadLogoDataUrl(): Promise<string> {
   const res = await fetch("/logo.png");
   const blob = await res.blob();
   return new Promise((resolve, reject) => {
@@ -59,7 +64,11 @@ async function buildPdf(data: StatementData): Promise<{
   blob: Blob;
   filename: string;
 }> {
-  const logo = await logoDataUrl();
+  const [{ jsPDF }, { default: autoTable }, logo] = await Promise.all([
+    import("jspdf"),
+    import("jspdf-autotable"),
+    logoDataUrl(),
+  ]);
   const doc = new jsPDF({ unit: "mm", format: "a4", orientation: "landscape" });
   const pageWidth = doc.internal.pageSize.getWidth();
 

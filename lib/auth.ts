@@ -32,19 +32,34 @@ export interface Session {
  * every render, and without this the Supabase branch would verify the
  * token against Supabase Auth twice per page load.
  */
+// One shared client so the JWKS signing keys stay cached in memory
+// across requests (a fresh client per call would re-fetch them).
+let authClient: ReturnType<typeof createClient> | null = null;
+function supabaseAuthClient() {
+  authClient ??= createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    { auth: { persistSession: false } },
+  );
+  return authClient;
+}
+
 export const getSession = cache(async function getSession(): Promise<Session | null> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) return null;
 
   if (isSupabaseConfigured()) {
-    const sb = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      { auth: { persistSession: false } },
-    );
-    const { data, error } = await sb.auth.getUser(token);
-    if (error || !data.user) return null;
-    return { userId: data.user.id, email: data.user.email ?? "" };
+    // Speed (2026-12-18): verify the JWT locally with getClaims()
+    // instead of a network roundtrip to Supabase Auth on EVERY page
+    // load and EVERY save. Asymmetric signing keys are checked against
+    // the cached JWKS; symmetric (HS) projects fall back to getUser()
+    // inside getClaims, so behaviour is unchanged there.
+    const { data, error } = await supabaseAuthClient().auth.getClaims(token);
+    if (error || !data?.claims?.sub) return null;
+    return {
+      userId: data.claims.sub,
+      email: typeof data.claims.email === "string" ? data.claims.email : "",
+    };
   }
 
   const db = await readLocalDb();

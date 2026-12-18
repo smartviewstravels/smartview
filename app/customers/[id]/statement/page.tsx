@@ -2,7 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/lib/auth";
-import { loadAll } from "@/components/data";
+import { loadStatement } from "@/components/data";
 import { formatDate, formatNumber, todayPKT } from "@/lib/format";
 import { buildLedger } from "@/lib/ledger";
 import StatementActions, {
@@ -35,11 +35,8 @@ export default async function StatementPage({
 }) {
   await requireAdmin();
   const { id } = await params;
-  const { customers, records, payments } = await loadAll();
-  const customer = customers.find((c) => c.id === id);
+  const { customer, records: myRecords, payments } = await loadStatement(id);
   if (!customer) notFound();
-
-  const myRecords = records.filter((r) => r.customer_id === id);
   const ledger: StatementData = buildLedger(
     customer,
     myRecords,

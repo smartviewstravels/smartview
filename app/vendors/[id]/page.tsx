@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/lib/auth";
-import { loadAll } from "@/components/data";
+import { loadVendorDetail } from "@/components/data";
 import { formatDate, formatPKR } from "@/lib/format";
 import { FINANCE_TYPE_LABELS } from "@/lib/types";
 import DeleteButton from "@/components/DeleteButton";
@@ -16,13 +16,11 @@ export default async function VendorDetailPage({
 }) {
   await requireAdmin();
   const { id } = await params;
-  const { vendors, records, vendorPayments } = await loadAll();
-  const vendor = vendors.find((v) => v.id === id);
+  const { vendor, records: myRecords, vendorPayments } =
+    await loadVendorDetail(id);
   if (!vendor) notFound();
 
-  const myRecords = records.filter((r) => r.vendor_id === id);
   const myVendorPayments = vendorPayments
-    .filter((p) => p.vendor_id === id)
     .slice()
     .sort((a, b) => (a.payment_date < b.payment_date ? 1 : -1));
   const recordsById = new Map(myRecords.map((r) => [r.id, r] as const));

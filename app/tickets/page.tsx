@@ -1,5 +1,5 @@
 import { requireAdmin } from "@/lib/auth";
-import { loadAll } from "@/components/data";
+import { loadList } from "@/components/data";
 import FinanceList from "@/components/FinanceList";
 
 
@@ -10,7 +10,7 @@ export default async function TicketsPage({
 }) {
   await requireAdmin();
   const { q = "" } = await searchParams;
-  const { customers, records, vendors } = await loadAll("ticket");
+  const { customers, records, vendors } = await loadList("ticket");
 
   return (
     <FinanceList

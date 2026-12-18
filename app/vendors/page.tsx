@@ -1,13 +1,13 @@
 import Link from "next/link";
 import { requireAdmin } from "@/lib/auth";
-import { loadAll } from "@/components/data";
+import { loadVendorsPage } from "@/components/data";
 import { formatPKR } from "@/lib/format";
 import DeleteButton from "@/components/DeleteButton";
 import VendorForm from "@/components/VendorForm";
 
 export default async function VendorsPage() {
   await requireAdmin();
-  const { vendors, records, vendorPayments } = await loadAll();
+  const { vendors, records, vendorPayments } = await loadVendorsPage();
 
   const totalsByVendor = new Map<
     string,

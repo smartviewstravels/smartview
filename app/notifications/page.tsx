@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireAdmin } from "@/lib/auth";
-import { loadAll } from "@/components/data";
+import { loadNotifications } from "@/components/data";
 import { getReminders } from "@/lib/calc";
 import { formatDate, formatPKR } from "@/lib/format";
 import { FINANCE_TYPE_LABELS, type ReminderItem } from "@/lib/types";
@@ -14,7 +14,7 @@ import { FINANCE_TYPE_LABELS, type ReminderItem } from "@/lib/types";
  */
 export default async function NotificationsPage() {
   await requireAdmin();
-  const { records } = await loadAll();
+  const { records } = await loadNotifications();
   const reminders = getReminders(records);
   const overdue = reminders.filter((r) => r.overdue);
   const dueToday = reminders.filter((r) => !r.overdue && r.dueInDays === 0);

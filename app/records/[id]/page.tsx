@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/lib/auth";
 import { getStore } from "@/lib/store";
-import { loadAll } from "@/components/data";
+import { enrichRecords } from "@/components/data";
 import { recordPending, sumActivePayments } from "@/lib/calc";
 import { formatDate, formatPKR } from "@/lib/format";
 import { FINANCE_TYPE_LABELS, DATE_TYPE_LABELS } from "@/lib/types";
@@ -29,21 +29,31 @@ export default async function RecordDetailPage({
   await requireAdmin();
   const { id } = await params;
   const store = getStore();
-  const record = await store.getRecord(id);
+  // Speed: one parallel wave. Before, this page made 4 sequential
+  // calls and then downloaded all six tables via loadAll().
+  const [record, customers, vendors, payments, vendorPayments] =
+    await Promise.all([
+      store.getRecord(id),
+      store.listCustomers(),
+      store.listVendors(),
+      store.listPayments(id),
+      store.listVendorPayments(id),
+    ]);
   if (!record) notFound();
 
-  const customer = await store.getCustomer(record.customer_id);
-  const customers = await store.listCustomers();
-  const payments = await store.listPayments(record.id);
+  const customer =
+    customers.find((c) => c.id === record.customer_id) ?? null;
   const received = sumActivePayments(payments);
   const pending = recordPending(record, payments);
-  // Vendor figures come from loadAll(), whose records carry the vendor
-  // join (vendor, vendorPaid, vendorPending, vendorProfit).
-  const { records: allRecords, vendors, vendorPayments } = await loadAll();
-  const enriched = allRecords.find((r) => r.id === id);
+  const enriched = enrichRecords(
+    [record],
+    customers,
+    payments,
+    vendors,
+    vendorPayments,
+  )[0];
   const vendor = enriched?.vendor ?? null;
   const myVendorPayments = vendorPayments
-    .filter((p) => p.finance_record_id === id)
     .slice()
     .sort((a, b) => (a.payment_date < b.payment_date ? 1 : -1));
   const listPath =

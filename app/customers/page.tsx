@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireAdmin } from "@/lib/auth";
-import { loadAll } from "@/components/data";
+import { loadCustomersPage } from "@/components/data";
 import DeleteButton from "@/components/DeleteButton";
 import EditCustomerForm from "@/components/EditCustomerForm";
 import { FINANCE_TYPE_LABELS, type FinanceType } from "@/lib/types";
@@ -8,7 +8,7 @@ import { FINANCE_TYPE_LABELS, type FinanceType } from "@/lib/types";
 
 export default async function CustomersPage() {
   await requireAdmin();
-  const { customers, records } = await loadAll();
+  const { customers, records } = await loadCustomersPage();
 
   const countByCustomer = new Map<string, { total: number; byType: Record<FinanceType, number> }>();
   for (const r of records) {
