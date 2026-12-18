@@ -4,15 +4,10 @@ import { useActionState } from "react";
 import { addVendorPayment } from "@/app/actions/finance";
 import { formatPKR, todayPKT } from "@/lib/format";
 import { PAYMENT_METHODS } from "@/lib/types";
+import { useSubmitGuard } from "@/components/submitGuard";
 
 type FormState = { ok: boolean; error?: string };
 
-async function submitVendorPayment(
-  _prev: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  return addVendorPayment(formData);
-}
 
 interface VendorPaymentFormProps {
   recordId: string;
@@ -31,8 +26,18 @@ export default function VendorPaymentForm({
   vendorId,
   pending,
 }: VendorPaymentFormProps) {
+  const guard = useSubmitGuard();
   const [state, formAction, isPending] = useActionState<FormState, FormData>(
-    submitVendorPayment,
+    async (prev, formData) => {
+      if (!guard.begin()) return prev;
+      try {
+        const result = await addVendorPayment(formData);
+        if (result.ok) guard.renewKey();
+        return result;
+      } finally {
+        guard.end();
+      }
+    },
     { ok: false },
   );
 
@@ -40,6 +45,7 @@ export default function VendorPaymentForm({
     <form action={formAction}>
       <input type="hidden" name="finance_record_id" value={recordId} />
       <input type="hidden" name="vendor_id" value={vendorId} />
+      <input type="hidden" name="client_key" value={guard.clientKey} />
       {state.error && <p className="error">{state.error}</p>}
       {state.ok && <p className="success">Vendor payment saved.</p>}
       <p className="note" style={{ marginBottom: 12 }}>

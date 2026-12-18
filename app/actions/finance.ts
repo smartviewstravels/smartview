@@ -49,7 +49,67 @@ function isDate(value: string): boolean {
 }
 
 function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : "Something went wrong.";
+  const msg = err instanceof Error ? err.message : "Something went wrong.";
+  // Foreign-key rejection (speed: saves no longer pre-check that the
+  // chosen customer/vendor still exists — the database enforces it in
+  // the same insert, saving a whole roundtrip wave per save).
+  if (/foreign key|violates foreign/i.test(msg)) {
+    if (/vendor/i.test(msg)) return "Selected vendor not found.";
+    if (/customer/i.test(msg)) return "Selected customer not found.";
+    return "That record no longer exists. Refresh and try again.";
+  }
+  return msg;
+}
+
+/** Revalidate every module list (used when the record type is not
+ *  read back just for revalidation — revalidatePath only marks pages
+ *  stale, it does not fetch them). */
+function revalidateAllLists(recordId?: string): void {
+  revalidatePath("/");
+  revalidatePath("/tickets");
+  revalidatePath("/umrah");
+  revalidatePath("/combined");
+  revalidatePath("/tours");
+  revalidatePath("/profit-loss");
+  revalidatePath("/customers");
+  if (recordId) revalidatePath(`/records/${recordId}`);
+}
+
+/**
+ * Duplicate guard (2026-12-18): every add form sends a client_key that
+ * identifies ONE intended entry. Submits carrying the same key — rapid
+ * clicks on a slow connection, Enter pressed twice, a retried request —
+ * share a single execution here, and the store/database unique index on
+ * client_key is the final backstop. A failed attempt frees the key so
+ * the user can correct the form and save again.
+ */
+const inFlightCreates = new Map<string, Promise<ActionResult>>();
+
+function clientKey(formData: FormData): string | null {
+  const key = str(formData, "client_key");
+  return /^[A-Za-z0-9:_-]{8,128}$/.test(key) ? key : null;
+}
+
+async function runCreateOnce(
+  action: string,
+  formData: FormData,
+  run: () => Promise<ActionResult>,
+): Promise<ActionResult> {
+  const key = clientKey(formData);
+  if (!key) return run();
+  const mapKey = `${action}:${key}`;
+  const existing = inFlightCreates.get(mapKey);
+  if (existing) return existing;
+  const promise = run();
+  inFlightCreates.set(mapKey, promise);
+  try {
+    const result = await promise;
+    if (!result.ok) inFlightCreates.delete(mapKey);
+    return result;
+  } catch (err) {
+    inFlightCreates.delete(mapKey);
+    throw err;
+  }
 }
 
 /** Optional text field: trimmed value or null. */
@@ -197,7 +257,7 @@ function revalidateRecordPages(type: FinanceType, recordId?: string): void {
 // Customers
 // ---------------------------------------------------------------------------
 
-export async function createCustomer(
+async function createCustomerInner(
   formData: FormData,
 ): Promise<ActionResult> {
   await requireAdmin();
@@ -208,6 +268,7 @@ export async function createCustomer(
       name,
       phone: str(formData, "phone") || null,
       cnic_passport: str(formData, "cnic_passport") || null,
+      client_key: clientKey(formData),
     });
     revalidatePath("/customers");
     revalidatePath("/");
@@ -268,7 +329,7 @@ export async function updateCustomer(
 //   type, total_amount | umrah_amount + ticket_amount (combined),
 //   tour_name (tours), next_payment_date (YYYY-MM-DD, optional)
 
-export async function createRecord(formData: FormData): Promise<ActionResult> {
+async function createRecordInner(formData: FormData): Promise<ActionResult> {
   await requireAdmin();
   const type = str(formData, "type") as FinanceType;
   if (!FINANCE_TYPES.includes(type)) return fail("Please choose a service type.");
@@ -280,13 +341,19 @@ export async function createRecord(formData: FormData): Promise<ActionResult> {
 
   try {
     const store = getStore();
+    const key = clientKey(formData);
 
+    // Duplicate submit: the store insert is idempotent on client_key
+    // (unique index returns the existing record; the inline customer
+    // dedupes on its own key), so no pre-check roundtrip is needed.
     // Customer: existing id OR a new name (created inline).
     let customerId = str(formData, "customer_id");
-    if (customerId) {
-      const existing = await store.getCustomer(customerId);
-      if (!existing) return fail("Selected customer not found.");
-    } else {
+    const vendorIdEarly = str(formData, "vendor_id") || null;
+    // No existence pre-check wave (speed): the customer/vendor came
+    // from this page's own dropdowns, and the database foreign key
+    // rejects a stale id in the insert itself (plain message above).
+    // Local demo mode checks existence in the store instead.
+    if (!customerId) {
       const newName = str(formData, "new_customer_name");
       if (!newName) {
         return fail("Choose a customer or enter a new customer name.");
@@ -295,6 +362,7 @@ export async function createRecord(formData: FormData): Promise<ActionResult> {
         name: newName,
         phone: str(formData, "new_customer_phone") || null,
         cnic_passport: str(formData, "new_customer_cnic") || null,
+        client_key: key ? `${key}:customer` : null,
       });
       customerId = created.id;
     }
@@ -307,12 +375,8 @@ export async function createRecord(formData: FormData): Promise<ActionResult> {
     if (parsedDetails.error) return fail(parsedDetails.error);
     const details = parsedDetails.details ?? {};
 
-    // Vendor (optional): empty id / cost = none. A chosen vendor must exist.
-    const vendorId = str(formData, "vendor_id") || null;
-    if (vendorId) {
-      const vendor = await store.getVendor(vendorId);
-      if (!vendor) return fail("Selected vendor not found.");
-    }
+    // Vendor (optional): foreign key enforces existence on insert.
+    const vendorId = vendorIdEarly;
     const vendorCostRaw = str(formData, "vendor_cost");
     let vendorCost: number | null = null;
     if (vendorCostRaw) {
@@ -333,6 +397,7 @@ export async function createRecord(formData: FormData): Promise<ActionResult> {
         return fail("Combined total must be more than zero.");
       }
       const record = await store.createRecord({
+        client_key: key,
         customer_id: customerId,
         type,
         total_amount: umrah + ticket,
@@ -353,6 +418,7 @@ export async function createRecord(formData: FormData): Promise<ActionResult> {
       return fail("Total amount must be more than zero.");
     }
     const record = await store.createRecord({
+      client_key: key,
       customer_id: customerId,
       type,
       tour_name: type === "tour" ? str(formData, "tour_name") : null,
@@ -374,7 +440,7 @@ export async function createRecord(formData: FormData): Promise<ActionResult> {
 // Payments
 // ---------------------------------------------------------------------------
 
-export async function addPayment(formData: FormData): Promise<ActionResult> {
+async function addPaymentInner(formData: FormData): Promise<ActionResult> {
   await requireAdmin();
   const recordId = str(formData, "finance_record_id") || str(formData, "record_id");
   if (!recordId) return fail("Record is required.");
@@ -390,10 +456,10 @@ export async function addPayment(formData: FormData): Promise<ActionResult> {
   }
   try {
     const store = getStore();
-    const record = await store.getRecord(recordId);
-    if (!record) return fail("Record not found.");
-    // The store throws on overpayment — surface its message as-is.
+    // No pre-read wave (speed): the store reads the record itself in
+    // its parallel wave and throws "Record not found." / overpayment.
     const payment = await store.addPayment({
+      client_key: clientKey(formData),
       finance_record_id: recordId,
       amount,
       payment_date: paymentDate,
@@ -401,7 +467,7 @@ export async function addPayment(formData: FormData): Promise<ActionResult> {
       reference: str(formData, "reference") || null,
       note: str(formData, "note") || null,
     });
-    revalidateRecordPages(record.type, recordId);
+    revalidateAllLists(recordId);
     return { ok: true, id: payment.id };
   } catch (err) {
     return fail(errorMessage(err));
@@ -416,8 +482,7 @@ export async function voidPayment(formData: FormData): Promise<ActionResult> {
   if (!reason) return fail("A reason is required to void a payment.");
   try {
     const store = getStore();
-    const all = await store.listPayments();
-    const payment = all.find((p) => p.id === paymentId);
+    const payment = await store.getPayment(paymentId);
     if (!payment) return fail("Payment not found.");
     await store.voidPayment(paymentId, reason);
     const record = await store.getRecord(payment.finance_record_id);
@@ -493,13 +558,20 @@ export async function updateRecord(formData: FormData): Promise<ActionResult> {
   }
   try {
     const store = getStore();
-    const record = await store.getRecord(recordId);
-    if (!record) return fail("Record not found.");
     const customerId = str(formData, "customer_id");
-    if (customerId) {
-      const existing = await store.getCustomer(customerId);
-      if (!existing) return fail("Selected customer not found.");
-    }
+    const vendorIdCheck = formData.has("vendor_id")
+      ? str(formData, "vendor_id") || null
+      : null;
+    const [record, existingCustomer, existingVendor] = await Promise.all([
+      store.getRecord(recordId),
+      customerId ? store.getCustomer(customerId) : Promise.resolve(null),
+      vendorIdCheck ? store.getVendor(vendorIdCheck) : Promise.resolve(null),
+    ]);
+    if (!record) return fail("Record not found.");
+    if (customerId && !existingCustomer)
+      return fail("Selected customer not found.");
+    if (vendorIdCheck && !existingVendor)
+      return fail("Selected vendor not found.");
     if (record.type === "tour" && !str(formData, "tour_name")) {
       return fail("Tour / city name is required.");
     }
@@ -515,12 +587,7 @@ export async function updateRecord(formData: FormData): Promise<ActionResult> {
       vendor_cost?: number | null;
     } = {};
     if (formData.has("vendor_id")) {
-      const vendorId = str(formData, "vendor_id") || null;
-      if (vendorId) {
-        const vendor = await store.getVendor(vendorId);
-        if (!vendor) return fail("Selected vendor not found.");
-      }
-      vendorPatch.vendor_id = vendorId;
+      vendorPatch.vendor_id = vendorIdCheck;
     }
     if (formData.has("vendor_reference")) {
       vendorPatch.vendor_reference = str(formData, "vendor_reference") || null;
@@ -578,7 +645,7 @@ export async function updateRecord(formData: FormData): Promise<ActionResult> {
 // Vendors
 // ---------------------------------------------------------------------------
 
-export async function createVendor(
+async function createVendorInner(
   formData: FormData,
 ): Promise<ActionResult> {
   await requireAdmin();
@@ -586,6 +653,7 @@ export async function createVendor(
   if (!name) return fail("Vendor name is required.");
   try {
     const vendor = await getStore().createVendor({
+      client_key: clientKey(formData),
       name,
       company_name: str(formData, "company_name") || null,
       phone: str(formData, "phone") || null,
@@ -652,7 +720,7 @@ export async function updateVendor(
 // Vendor payments
 // ---------------------------------------------------------------------------
 
-export async function addVendorPayment(
+async function addVendorPaymentInner(
   formData: FormData,
 ): Promise<ActionResult> {
   await requireAdmin();
@@ -670,11 +738,11 @@ export async function addVendorPayment(
   }
   try {
     const store = getStore();
-    const record = await store.getRecord(recordId);
-    if (!record) return fail("Record not found.");
-    // The store throws when the record has no vendor / no vendor cost,
-    // and on overpayment — surface its message as-is.
+    // No pre-read wave (speed): the store reads the record itself and
+    // throws when it has no vendor / no vendor cost, and on
+    // overpayment — surface its message as-is.
     const payment = await store.addVendorPayment({
+      client_key: clientKey(formData),
       finance_record_id: recordId,
       amount,
       payment_date: paymentDate,
@@ -682,12 +750,12 @@ export async function addVendorPayment(
       reference: str(formData, "reference") || null,
       note: str(formData, "note") || null,
     });
-    revalidateRecordPages(record.type, recordId);
+    revalidateAllLists(recordId);
     revalidatePath("/vendors");
     // revalidatePath("/vendors") only refreshes the list page — the
     // vendor's own detail page needs its literal path too, or its
     // totals stay stale after paying from that page.
-    if (record.vendor_id) revalidatePath(`/vendors/${record.vendor_id}`);
+    revalidatePath(`/vendors/${payment.vendor_id}`);
     return { ok: true, id: payment.id };
   } catch (err) {
     return fail(errorMessage(err));
@@ -704,8 +772,7 @@ export async function voidVendorPayment(
   if (!reason) return fail("A reason is required to void a vendor payment.");
   try {
     const store = getStore();
-    const all = await store.listVendorPayments();
-    const payment = all.find((p) => p.id === paymentId);
+    const payment = await store.getVendorPayment(paymentId);
     if (!payment) return fail("Vendor payment not found.");
     await store.voidVendorPayment(paymentId, reason);
     const record = await store.getRecord(payment.finance_record_id);
@@ -723,7 +790,7 @@ export async function voidVendorPayment(
 // Expenses
 // ---------------------------------------------------------------------------
 
-export async function addExpense(formData: FormData): Promise<ActionResult> {
+async function addExpenseInner(formData: FormData): Promise<ActionResult> {
   await requireAdmin();
   const name = str(formData, "name");
   if (!name) return fail("Expense name is required.");
@@ -739,6 +806,7 @@ export async function addExpense(formData: FormData): Promise<ActionResult> {
   }
   try {
     const expense = await getStore().addExpense({
+      client_key: clientKey(formData),
       name,
       amount,
       expense_date: expenseDate,
@@ -800,4 +868,28 @@ export async function updateExpense(formData: FormData): Promise<ActionResult> {
   } catch (err) {
     return fail(errorMessage(err));
   }
+}
+
+// ---------------------------------------------------------------------------
+// Create actions, wrapped in the duplicate guard. The inner functions
+// above do the work; these exports make sure one client_key can only
+// ever create one entry, however many times the form is submitted.
+// ---------------------------------------------------------------------------
+export async function createCustomer(formData: FormData): Promise<ActionResult> {
+  return runCreateOnce("createCustomer", formData, () => createCustomerInner(formData));
+}
+export async function createRecord(formData: FormData): Promise<ActionResult> {
+  return runCreateOnce("createRecord", formData, () => createRecordInner(formData));
+}
+export async function addPayment(formData: FormData): Promise<ActionResult> {
+  return runCreateOnce("addPayment", formData, () => addPaymentInner(formData));
+}
+export async function createVendor(formData: FormData): Promise<ActionResult> {
+  return runCreateOnce("createVendor", formData, () => createVendorInner(formData));
+}
+export async function addVendorPayment(formData: FormData): Promise<ActionResult> {
+  return runCreateOnce("addVendorPayment", formData, () => addVendorPaymentInner(formData));
+}
+export async function addExpense(formData: FormData): Promise<ActionResult> {
+  return runCreateOnce("addExpense", formData, () => addExpenseInner(formData));
 }

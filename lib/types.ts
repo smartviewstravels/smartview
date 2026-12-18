@@ -55,6 +55,8 @@ export interface Customer {
   name: string;
   phone: string | null;
   cnic_passport: string | null;
+  /** Idempotency key from the add form; one key = one entry (duplicate guard). */
+  client_key?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -112,6 +114,8 @@ export interface FinanceRecord {
   /** Destination country. Tour only. */
   country: string | null;
   status: "open" | "paid";
+  /** Idempotency key from the add form; one key = one entry (duplicate guard). */
+  client_key?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -128,6 +132,8 @@ export interface Payment {
   status: "active" | "voided";
   void_reason: string | null;
   voided_at: string | null;
+  /** Idempotency key from the add form; one key = one entry (duplicate guard). */
+  client_key?: string | null;
   created_at: string;
 }
 
@@ -139,6 +145,8 @@ export interface Expense {
   expense_date: string;
   category: ExpenseCategory;
   description: string | null;
+  /** Idempotency key from the add form; one key = one entry (duplicate guard). */
+  client_key?: string | null;
   created_at: string;
 }
 
@@ -152,6 +160,8 @@ export interface Vendor {
   city: string | null;
   mobile: string | null;
   office_address: string | null;
+  /** Idempotency key from the add form; one key = one entry (duplicate guard). */
+  client_key?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -170,6 +180,8 @@ export interface VendorPayment {
   status: "active" | "voided";
   void_reason: string | null;
   voided_at: string | null;
+  /** Idempotency key from the add form; one key = one entry (duplicate guard). */
+  client_key?: string | null;
   created_at: string;
 }
 

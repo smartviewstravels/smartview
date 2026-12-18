@@ -7,6 +7,13 @@
 //     Supabase is not configured. Same shapes, same rules, same function
 //     names — the app code above this layer never knows which is in use.
 //
+// DUPLICATE GUARD (2026-12-18): every add form sends a client_key that
+// identifies ONE intended entry. Creating again with the same key returns
+// the existing row instead of inserting a copy, so rapid clicks on a slow
+// connection can never multiply an entry. On Supabase this is backed by a
+// unique index (smartview-duplicate-guard SQL); until that SQL runs, the
+// insert simply omits the key and the client + action guards still apply.
+//
 // SAFE DEFAULT (guide §9): overpayments are BLOCKED. addPayment throws when
 // the amount is more than the record's remaining balance. This rule is
 // enforced here, in both backends, so no UI path can bypass it.
@@ -42,6 +49,8 @@ export function isSupabaseConfigured(): boolean {
 // ---------------------------------------------------------------------------
 
 export interface CreateRecordInput {
+  /** Idempotency key: same key = same entry, never a duplicate. */
+  client_key?: string | null;
   customer_id: string;
   type: FinanceType;
   tour_name?: string | null;
@@ -77,6 +86,7 @@ export interface CreateRecordInput {
 }
 
 export interface AddPaymentInput {
+  client_key?: string | null;
   finance_record_id: string;
   amount: number;
   payment_date: string; // YYYY-MM-DD
@@ -86,6 +96,7 @@ export interface AddPaymentInput {
 }
 
 export interface AddVendorPaymentInput {
+  client_key?: string | null;
   finance_record_id: string;
   amount: number;
   payment_date: string; // YYYY-MM-DD
@@ -95,6 +106,7 @@ export interface AddVendorPaymentInput {
 }
 
 export interface AddExpenseInput {
+  client_key?: string | null;
   name: string;
   amount: number;
   expense_date: string; // YYYY-MM-DD
@@ -109,10 +121,28 @@ export interface Store {
     name: string;
     phone?: string | null;
     cnic_passport?: string | null;
+    client_key?: string | null;
   }): Promise<Customer>;
 
-  listRecords(type?: FinanceType): Promise<FinanceRecord[]>;
+  listRecords(
+    type?: FinanceType,
+    filter?: { customerId?: string; vendorId?: string },
+  ): Promise<FinanceRecord[]>;
+  /** Slim records for dashboard / P&L / notifications (speed): only the
+   *  columns totals and reminders read, no booking-detail text. */
+  listRecordsSlim(): Promise<FinanceRecord[]>;
+  /** Id/customer/type/vendor refs only, for count pages (speed). */
+  listRecordRefs(): Promise<
+    Array<
+      Pick<
+        FinanceRecord,
+        "id" | "customer_id" | "type" | "vendor_id" | "vendor_cost"
+      >
+    >
+  >;
   getRecord(id: string): Promise<FinanceRecord | null>;
+  /** Existing record for an idempotency key, or null (duplicate guard). */
+  getRecordByClientKey(clientKey: string): Promise<FinanceRecord | null>;
   createRecord(data: CreateRecordInput): Promise<FinanceRecord>;
   updateRecordDueDate(
     id: string,
@@ -167,6 +197,13 @@ export interface Store {
   deleteRecord(id: string): Promise<void>;
 
   listPayments(recordId?: string): Promise<Payment[]>;
+  /** Payments for a set of records only (speed: list pages must not
+   *  download every payment ever made). Empty ids = no query. */
+  listPaymentsForRecords(recordIds: string[]): Promise<Payment[]>;
+  /** Payments of one module only, slim columns (speed: a list page
+   *  must not download every module's payments). */
+  listPaymentsForType(type: FinanceType): Promise<Payment[]>;
+  getPayment(id: string): Promise<Payment | null>;
   addPayment(data: AddPaymentInput): Promise<Payment>;
   voidPayment(id: string, reason: string): Promise<Payment>;
 
@@ -183,6 +220,7 @@ export interface Store {
     name: string;
     phone?: string | null;
     cnic_passport?: string | null;
+    client_key?: string | null;
   }): Promise<Customer>;
   /**
    * Delete a customer. Refuses when the customer still has finance
@@ -211,6 +249,7 @@ export interface Store {
     city?: string | null;
     mobile?: string | null;
     office_address?: string | null;
+    client_key?: string | null;
   }): Promise<Vendor>;
   /**
    * Delete a vendor. Refuses when the vendor still has finance
@@ -232,6 +271,12 @@ export interface Store {
   ): Promise<Vendor>;
 
   listVendorPayments(recordId?: string): Promise<VendorPayment[]>;
+  listVendorPaymentsForRecords(
+    recordIds: string[],
+  ): Promise<VendorPayment[]>;
+  /** Vendor payments of one module only, slim columns (speed). */
+  listVendorPaymentsForType(type: FinanceType): Promise<VendorPayment[]>;
+  getVendorPayment(id: string): Promise<VendorPayment | null>;
   listVendorPaymentsByVendor(vendorId: string): Promise<VendorPayment[]>;
   addVendorPayment(data: AddVendorPaymentInput): Promise<VendorPayment>;
   voidVendorPayment(id: string, reason: string): Promise<VendorPayment>;
@@ -305,6 +350,7 @@ function nowISO(): string {
 function normalizeRecord(row: FinanceRecord): FinanceRecord {
   return {
     ...row,
+    client_key: row.client_key ?? null,
     passenger_name: row.passenger_name ?? null,
     pnr_no: row.pnr_no ?? null,
     ticket_no: row.ticket_no ?? null,
@@ -329,6 +375,7 @@ function normalizeRecord(row: FinanceRecord): FinanceRecord {
 function normalizeVendor(row: Vendor): Vendor {
   return {
     ...row,
+    client_key: row.client_key ?? null,
     email: row.email ?? null,
     city: row.city ?? null,
     mobile: row.mobile ?? null,
@@ -358,6 +405,7 @@ const LEGACY_RECORD_KEYS = [
   "vendor_cost",
   "status",
   "updated_at",
+  "client_key",
 ] as const;
 
 function legacyRecordSubset(
@@ -370,12 +418,86 @@ function legacyRecordSubset(
   return out;
 }
 
+// Slim column sets (speed, 2026-12-18 round 2): list/dashboard queries
+// fetch only the columns those pages read. Missing text fields are
+// filled with null/"" so the full row shape still holds; detail and
+// statement queries keep select("*") where every field is shown.
+const CUSTOMER_COLS = "id,name,phone,cnic_passport";
+const VENDOR_COLS = "id,name,company_name,phone,email,city,mobile,office_address";
+const PAYMENT_SUM_COLS = "id,finance_record_id,amount,payment_date,status";
+const VENDOR_PAYMENT_SUM_COLS =
+  "id,finance_record_id,vendor_id,amount,payment_date,status";
+const RECORD_SLIM_COLS =
+  "id,customer_id,type,tour_name,total_amount,vendor_id,vendor_cost,next_payment_date,status,created_at";
+const RECORD_REF_COLS = "id,customer_id,type,vendor_id,vendor_cost";
+
+function slimCustomer(row: Partial<Customer>): Customer {
+  return {
+    id: row.id ?? "",
+    name: row.name ?? "",
+    phone: row.phone ?? null,
+    cnic_passport: row.cnic_passport ?? null,
+    client_key: row.client_key ?? null,
+    created_at: row.created_at ?? "",
+    updated_at: row.updated_at ?? "",
+  };
+}
+function slimVendor(row: Partial<Vendor>): Vendor {
+  return normalizeVendor({
+    id: row.id ?? "",
+    name: row.name ?? "",
+    company_name: row.company_name ?? null,
+    phone: row.phone ?? null,
+    email: row.email ?? null,
+    city: row.city ?? null,
+    mobile: row.mobile ?? null,
+    office_address: row.office_address ?? null,
+    client_key: row.client_key ?? null,
+    created_at: row.created_at ?? "",
+    updated_at: row.updated_at ?? "",
+  } as Vendor);
+}
+function slimPayment(row: Partial<Payment>): Payment {
+  return {
+    id: row.id ?? "",
+    finance_record_id: row.finance_record_id ?? "",
+    amount: row.amount ?? 0,
+    payment_date: row.payment_date ?? "",
+    method: row.method ?? null,
+    reference: row.reference ?? null,
+    note: row.note ?? null,
+    status: row.status ?? "active",
+    void_reason: row.void_reason ?? null,
+    voided_at: row.voided_at ?? null,
+    client_key: row.client_key ?? null,
+    created_at: row.created_at ?? "",
+  } as Payment;
+}
+function slimVendorPayment(row: Partial<VendorPayment>): VendorPayment {
+  return {
+    id: row.id ?? "",
+    finance_record_id: row.finance_record_id ?? "",
+    vendor_id: row.vendor_id ?? "",
+    amount: row.amount ?? 0,
+    payment_date: row.payment_date ?? "",
+    method: row.method ?? null,
+    reference: row.reference ?? null,
+    note: row.note ?? null,
+    status: row.status ?? "active",
+    void_reason: row.void_reason ?? null,
+    voided_at: row.voided_at ?? null,
+    client_key: row.client_key ?? null,
+    created_at: row.created_at ?? "",
+  } as VendorPayment;
+}
+
 class LocalStore implements Store {
   async listCustomers(): Promise<Customer[]> {
     const db = await readLocalDb();
     return db.customers
       .slice()
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(slimCustomer);
   }
 
   async getCustomer(id: string): Promise<Customer | null> {
@@ -387,10 +509,18 @@ class LocalStore implements Store {
     name: string;
     phone?: string | null;
     cnic_passport?: string | null;
+    client_key?: string | null;
   }): Promise<Customer> {
     const db = await readLocalDb();
+    if (data.client_key) {
+      const existing = db.customers.find(
+        (c) => c.client_key === data.client_key,
+      );
+      if (existing) return existing;
+    }
     const customer: Customer = {
       id: randomUUID(),
+      client_key: data.client_key || null,
       name: data.name.trim(),
       phone: data.phone?.trim() || null,
       cnic_passport: data.cnic_passport?.trim() || null,
@@ -434,15 +564,50 @@ class LocalStore implements Store {
     return customer;
   }
 
-  async listRecords(type?: FinanceType): Promise<FinanceRecord[]> {
+  async listRecords(
+    type?: FinanceType,
+    filter?: { customerId?: string; vendorId?: string },
+  ): Promise<FinanceRecord[]> {
     const db = await readLocalDb();
-    const rows = type
-      ? db.finance_records.filter((r) => r.type === type)
-      : db.finance_records;
+    const rows = db.finance_records.filter(
+      (r) =>
+        (!type || r.type === type) &&
+        (!filter?.customerId || r.customer_id === filter.customerId) &&
+        (!filter?.vendorId || r.vendor_id === filter.vendorId),
+    );
     return rows
       .map(normalizeRecord)
       .slice()
       .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  }
+
+  async listRecordsSlim(): Promise<FinanceRecord[]> {
+    const db = await readLocalDb();
+    return db.finance_records.map((r) =>
+      normalizeRecord({
+        id: r.id,
+        customer_id: r.customer_id,
+        type: r.type,
+        tour_name: r.tour_name,
+        total_amount: r.total_amount,
+        vendor_id: r.vendor_id,
+        vendor_cost: r.vendor_cost,
+        next_payment_date: r.next_payment_date,
+        status: r.status,
+        created_at: r.created_at,
+      } as FinanceRecord),
+    );
+  }
+
+  async listRecordRefs() {
+    const db = await readLocalDb();
+    return db.finance_records.map((r) => ({
+      id: r.id,
+      customer_id: r.customer_id,
+      type: r.type,
+      vendor_id: r.vendor_id,
+      vendor_cost: r.vendor_cost,
+    }));
   }
 
   async getRecord(id: string): Promise<FinanceRecord | null> {
@@ -451,8 +616,28 @@ class LocalStore implements Store {
     return row ? normalizeRecord(row) : null;
   }
 
+  async getRecordByClientKey(
+    clientKey: string,
+  ): Promise<FinanceRecord | null> {
+    const db = await readLocalDb();
+    const row = db.finance_records.find((r) => r.client_key === clientKey);
+    return row ? normalizeRecord(row) : null;
+  }
+
   async createRecord(data: CreateRecordInput): Promise<FinanceRecord> {
     const db = await readLocalDb();
+    if (data.client_key) {
+      const existing = db.finance_records.find(
+        (r) => r.client_key === data.client_key,
+      );
+      if (existing) return normalizeRecord(existing);
+    }
+    // Existence (the action no longer pre-checks; Supabase enforces
+    // this with foreign keys, local mode checks the file directly).
+    if (!db.customers.some((c) => c.id === data.customer_id))
+      throw new Error("Selected customer not found.");
+    if (data.vendor_id && !db.vendors.some((v) => v.id === data.vendor_id))
+      throw new Error("Selected vendor not found.");
     const record = buildRecord(data);
     db.finance_records.push(record);
     await writeLocalDb(db);
@@ -650,7 +835,7 @@ class LocalStore implements Store {
     const rows = recordId
       ? db.payments.filter((p) => p.finance_record_id === recordId)
       : db.payments;
-    return rows
+    const sorted = rows
       .slice()
       .sort((a, b) =>
         a.payment_date === b.payment_date
@@ -661,10 +846,40 @@ class LocalStore implements Store {
             ? 1
             : -1,
       );
+    // No recordId = totals-only caller: slim columns (speed).
+    return recordId ? sorted : sorted.map(slimPayment);
+  }
+
+  async listPaymentsForRecords(recordIds: string[]): Promise<Payment[]> {
+    if (recordIds.length === 0) return [];
+    const ids = new Set(recordIds);
+    const db = await readLocalDb();
+    return db.payments.filter((p) => ids.has(p.finance_record_id));
+  }
+
+  async listPaymentsForType(type: FinanceType): Promise<Payment[]> {
+    const db = await readLocalDb();
+    const ids = new Set(
+      db.finance_records.filter((r) => r.type === type).map((r) => r.id),
+    );
+    return db.payments
+      .filter((p) => ids.has(p.finance_record_id))
+      .map(slimPayment);
+  }
+
+  async getPayment(id: string): Promise<Payment | null> {
+    const db = await readLocalDb();
+    return db.payments.find((p) => p.id === id) ?? null;
   }
 
   async addPayment(data: AddPaymentInput): Promise<Payment> {
     const db = await readLocalDb();
+    if (data.client_key) {
+      const existing = db.payments.find(
+        (pay) => pay.client_key === data.client_key,
+      );
+      if (existing) return existing;
+    }
     const record = db.finance_records.find(
       (r) => r.id === data.finance_record_id,
     );
@@ -675,6 +890,7 @@ class LocalStore implements Store {
     assertPaymentAllowed(record, existing, data.amount);
     const payment: Payment = {
       id: randomUUID(),
+      client_key: data.client_key || null,
       finance_record_id: record.id,
       amount: data.amount,
       payment_date: data.payment_date,
@@ -713,7 +929,7 @@ class LocalStore implements Store {
   async listVendors(): Promise<Vendor[]> {
     const db = await readLocalDb();
     return db.vendors
-      .map(normalizeVendor)
+      .map(slimVendor)
       .slice()
       .sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -732,10 +948,18 @@ class LocalStore implements Store {
     city?: string | null;
     mobile?: string | null;
     office_address?: string | null;
+    client_key?: string | null;
   }): Promise<Vendor> {
     const db = await readLocalDb();
+    if (data.client_key) {
+      const existing = db.vendors.find(
+        (v) => v.client_key === data.client_key,
+      );
+      if (existing) return normalizeVendor(existing);
+    }
     const vendor: Vendor = {
       id: randomUUID(),
+      client_key: data.client_key || null,
       name: data.name.trim(),
       company_name: data.company_name?.trim() || null,
       phone: data.phone?.trim() || null,
@@ -796,7 +1020,20 @@ class LocalStore implements Store {
     const rows = recordId
       ? db.vendor_payments.filter((p) => p.finance_record_id === recordId)
       : db.vendor_payments;
-    return rows.slice().sort(sortVendorPayments);
+    const sorted = rows.slice().sort(sortVendorPayments);
+    return recordId ? sorted : sorted.map(slimVendorPayment);
+  }
+
+  async listVendorPaymentsForType(
+    type: FinanceType,
+  ): Promise<VendorPayment[]> {
+    const db = await readLocalDb();
+    const ids = new Set(
+      db.finance_records.filter((r) => r.type === type).map((r) => r.id),
+    );
+    return db.vendor_payments
+      .filter((p) => ids.has(p.finance_record_id))
+      .map(slimVendorPayment);
   }
 
   async listVendorPaymentsByVendor(
@@ -809,10 +1046,30 @@ class LocalStore implements Store {
       .sort(sortVendorPayments);
   }
 
+  async listVendorPaymentsForRecords(
+    recordIds: string[],
+  ): Promise<VendorPayment[]> {
+    if (recordIds.length === 0) return [];
+    const ids = new Set(recordIds);
+    const db = await readLocalDb();
+    return db.vendor_payments.filter((p) => ids.has(p.finance_record_id));
+  }
+
+  async getVendorPayment(id: string): Promise<VendorPayment | null> {
+    const db = await readLocalDb();
+    return db.vendor_payments.find((p) => p.id === id) ?? null;
+  }
+
   async addVendorPayment(
     data: AddVendorPaymentInput,
   ): Promise<VendorPayment> {
     const db = await readLocalDb();
+    if (data.client_key) {
+      const existing = db.vendor_payments.find(
+        (pay) => pay.client_key === data.client_key,
+      );
+      if (existing) return existing;
+    }
     const record = db.finance_records.find(
       (r) => r.id === data.finance_record_id,
     );
@@ -831,6 +1088,7 @@ class LocalStore implements Store {
     assertVendorPaymentAllowed(record, existing, data.amount);
     const payment: VendorPayment = {
       id: randomUUID(),
+      client_key: data.client_key || null,
       finance_record_id: record.id,
       vendor_id: record.vendor_id,
       amount: data.amount,
@@ -883,8 +1141,15 @@ class LocalStore implements Store {
 
   async addExpense(data: AddExpenseInput): Promise<Expense> {
     const db = await readLocalDb();
+    if (data.client_key) {
+      const existing = db.expenses.find(
+        (e) => e.client_key === data.client_key,
+      );
+      if (existing) return existing;
+    }
     const expense: Expense = {
       id: randomUUID(),
+      client_key: data.client_key || null,
       name: data.name.trim(),
       amount: data.amount,
       expense_date: data.expense_date,
@@ -978,6 +1243,7 @@ function buildRecord(data: CreateRecordInput): FinanceRecord {
       throw new Error("Combined total must be more than zero.");
     return {
       id: randomUUID(),
+      client_key: data.client_key || null,
       customer_id: data.customer_id,
       type: "combined",
       tour_name: null,
@@ -998,6 +1264,7 @@ function buildRecord(data: CreateRecordInput): FinanceRecord {
     throw new Error("Total amount cannot be negative.");
   return {
     id: randomUUID(),
+    client_key: data.client_key || null,
     customer_id: data.customer_id,
     type: data.type,
     tour_name: data.type === "tour" ? data.tour_name!.trim() : null,
@@ -1065,22 +1332,116 @@ function assertVendorPaymentAllowed(
 // Supabase backend (real backend)
 // ---------------------------------------------------------------------------
 
+// One shared client per server instance (speed, 2026-12-18): creating
+// a client per query is wasted work on every page load and save.
+let adminClient: SupabaseClient | null = null;
 function supabaseAdmin(): SupabaseClient {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key)
     throw new Error("Supabase is not configured (missing env values).");
-  return createClient(url, key, { auth: { persistSession: false } });
+  adminClient ??= createClient(url, key, {
+    auth: { persistSession: false },
+  });
+  return adminClient;
+}
+
+
+/** Working insert column-shape per table (see supabaseInsertIdempotent). */
+const insertShapeCache = new Map<string, { index: number; at: number }>();
+
+/** True when Supabase rejected a write on a unique index (duplicate key). */
+function isUniqueViolation(error: { code?: string }): boolean {
+  return error.code === "23505";
+}
+
+/**
+ * Insert one row with the duplicate guard. When a client_key is given:
+ * an existing row with that key is returned as-is (no second insert), and
+ * if two submits race past the check, the unique index rejects the loser
+ * and the winner's row is returned. Until the duplicate-guard SQL adds
+ * the client_key column, the insert retries without the key so saving
+ * never breaks — the client/action guards still stop rapid clicks.
+ * `legacyInsert` is the reduced column set for databases that also lack
+ * the newer booking/contact columns.
+ */
+async function supabaseInsertIdempotent(
+  sb: SupabaseClient,
+  table: string,
+  insert: Record<string, unknown>,
+  clientKey: string | null | undefined,
+  legacyInsert?: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const findExisting = async (): Promise<Record<string, unknown> | null> => {
+    if (!clientKey) return null;
+    const { data, error } = await sb
+      .from(table)
+      .select("*")
+      .eq("client_key", clientKey)
+      .maybeSingle();
+    if (error) {
+      // Column not added yet (SQL pending) — no row can carry the key.
+      if (isMissingColumnError(error)) return null;
+      throw new Error(error.message);
+    }
+    return (data as Record<string, unknown> | null) ?? null;
+  };
+
+  // Speed (2026-12-18): insert first, no pre-check select. A duplicate
+  // submit hits the unique index and the existing row is fetched then —
+  // one roundtrip saved on every normal save, same duplicate guard.
+  const withoutKey = (row: Record<string, unknown>) => {
+    const { client_key, ...rest } = row;
+    void client_key;
+    return rest;
+  };
+  const attempts: Array<Record<string, unknown>> = [insert];
+  if (legacyInsert) attempts.push(legacyInsert);
+  // client_key column may not exist yet — always keep a keyless retry.
+  if ("client_key" in insert) attempts.push(withoutKey(insert));
+  if (legacyInsert && "client_key" in legacyInsert)
+    attempts.push(withoutKey(legacyInsert));
+
+  // Remember which column shape this database accepts (speed): until
+  // the fields/duplicate SQL runs, the first attempts fail with a
+  // missing-column error on EVERY save — that was several wasted
+  // roundtrips per entry. Cache the working shape for 5 minutes.
+  const cached = insertShapeCache.get(table);
+  const startAt =
+    cached && Date.now() - cached.at < 5 * 60_000
+      ? Math.min(cached.index, attempts.length - 1)
+      : 0;
+
+  let lastError: { code?: string; message?: string } | null = null;
+  for (let i = startAt; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    const { data: row, error } = await sb
+      .from(table)
+      .insert(attempt)
+      .select("*")
+      .single();
+    if (!error) {
+      insertShapeCache.set(table, { index: i, at: Date.now() });
+      return row as Record<string, unknown>;
+    }
+    if (clientKey && isUniqueViolation(error)) {
+      const winner = await findExisting();
+      if (winner) return winner;
+    }
+    lastError = error;
+    if (!isMissingColumnError(error)) break;
+  }
+  throw new Error(lastError?.message ?? "Could not save.");
 }
 
 class SupabaseStore implements Store {
   async listCustomers(): Promise<Customer[]> {
     const { data, error } = await supabaseAdmin()
       .from("customers")
-      .select("*")
+      .select(CUSTOMER_COLS)
       .order("name", { ascending: true });
     if (error) throw new Error(error.message);
-    return (data ?? []) as Customer[];
+    return ((data ?? []) as Partial<Customer>[]).map(slimCustomer);
   }
 
   async getCustomer(id: string): Promise<Customer | null> {
@@ -1097,18 +1458,20 @@ class SupabaseStore implements Store {
     name: string;
     phone?: string | null;
     cnic_passport?: string | null;
+    client_key?: string | null;
   }): Promise<Customer> {
-    const { data: row, error } = await supabaseAdmin()
-      .from("customers")
-      .insert({
+    const row = await supabaseInsertIdempotent(
+      supabaseAdmin(),
+      "customers",
+      {
         name: data.name.trim(),
         phone: data.phone?.trim() || null,
         cnic_passport: data.cnic_passport?.trim() || null,
-      })
-      .select("*")
-      .single();
-    if (error) throw new Error(error.message);
-    return row as Customer;
+        client_key: data.client_key || null,
+      },
+      data.client_key,
+    );
+    return row as unknown as Customer;
   }
 
   async deleteCustomer(id: string): Promise<void> {
@@ -1153,15 +1516,42 @@ class SupabaseStore implements Store {
     return row as Customer;
   }
 
-  async listRecords(type?: FinanceType): Promise<FinanceRecord[]> {
+  async listRecords(
+    type?: FinanceType,
+    filter?: { customerId?: string; vendorId?: string },
+  ): Promise<FinanceRecord[]> {
     let q = supabaseAdmin()
       .from("finance_records")
       .select("*")
       .order("created_at", { ascending: false });
     if (type) q = q.eq("type", type);
+    if (filter?.customerId) q = q.eq("customer_id", filter.customerId);
+    if (filter?.vendorId) q = q.eq("vendor_id", filter.vendorId);
     const { data, error } = await q;
     if (error) throw new Error(error.message);
     return ((data ?? []) as FinanceRecord[]).map(normalizeRecord);
+  }
+
+  async listRecordsSlim(): Promise<FinanceRecord[]> {
+    const { data, error } = await supabaseAdmin()
+      .from("finance_records")
+      .select(RECORD_SLIM_COLS)
+      .order("created_at", { ascending: false });
+    if (error) throw new Error(error.message);
+    return ((data ?? []) as FinanceRecord[]).map(normalizeRecord);
+  }
+
+  async listRecordRefs() {
+    const { data, error } = await supabaseAdmin()
+      .from("finance_records")
+      .select(RECORD_REF_COLS);
+    if (error) throw new Error(error.message);
+    return (data ?? []) as Array<
+      Pick<
+        FinanceRecord,
+        "id" | "customer_id" | "type" | "vendor_id" | "vendor_cost"
+      >
+    >;
   }
 
   async getRecord(id: string): Promise<FinanceRecord | null> {
@@ -1174,6 +1564,22 @@ class SupabaseStore implements Store {
     return data ? normalizeRecord(data as FinanceRecord) : null;
   }
 
+  async getRecordByClientKey(
+    clientKey: string,
+  ): Promise<FinanceRecord | null> {
+    const { data, error } = await supabaseAdmin()
+      .from("finance_records")
+      .select("*")
+      .eq("client_key", clientKey)
+      .maybeSingle();
+    if (error) {
+      // client_key column not added yet (duplicate-guard SQL pending).
+      if (isMissingColumnError(error)) return null;
+      throw new Error(error.message);
+    }
+    return data ? normalizeRecord(data as FinanceRecord) : null;
+  }
+
   async createRecord(data: CreateRecordInput): Promise<FinanceRecord> {
     // Reuse the same validation + combined-total rule as local mode.
     const built = buildRecord(data);
@@ -1181,23 +1587,16 @@ class SupabaseStore implements Store {
     void id;
     void created_at;
     void updated_at;
-    const sb = supabaseAdmin();
-    let { data: row, error } = await sb
-      .from("finance_records")
-      .insert(insert)
-      .select("*")
-      .single();
-    if (error && isMissingColumnError(error)) {
-      // The booking-detail columns are not on this database yet (fields
-      // SQL not run) — save the record without them rather than fail.
-      ({ data: row, error } = await sb
-        .from("finance_records")
-        .insert(legacyRecordSubset(insert as Record<string, unknown>))
-        .select("*")
-        .single());
-    }
-    if (error) throw new Error(error.message);
-    return normalizeRecord(row as FinanceRecord);
+    const row = await supabaseInsertIdempotent(
+      supabaseAdmin(),
+      "finance_records",
+      insert as Record<string, unknown>,
+      data.client_key,
+      // Booking-detail columns may not be on this database yet (fields
+      // SQL not run) — save without them rather than fail.
+      legacyRecordSubset(insert as Record<string, unknown>),
+    );
+    return normalizeRecord(row as unknown as FinanceRecord);
   }
 
   async updateRecordDueDate(
@@ -1219,15 +1618,17 @@ class SupabaseStore implements Store {
 
   async deleteRecord(id: string): Promise<void> {
     const sb = supabaseAdmin();
-    const record = await this.getRecord(id);
+    const [record, payments, vendorPayments] = await Promise.all([
+      this.getRecord(id),
+      this.listPayments(id),
+      this.listVendorPayments(id),
+    ]);
     if (!record) throw new Error("Record not found.");
-    const payments = await this.listPayments(id);
     if (sumActivePayments(payments) > 0) {
       throw new Error(
         "This record has received payments. Void the payments first, then delete the record.",
       );
     }
-    const vendorPayments = await this.listVendorPayments(id);
     if (sumActiveVendorPayments(vendorPayments) > 0) {
       throw new Error(
         "This record has vendor payments. Void the vendor payments first, then delete the record.",
@@ -1235,15 +1636,12 @@ class SupabaseStore implements Store {
     }
     // Only voided payments can remain — remove them first, then the
     // record (no reliance on a DB cascade).
-    const { error: payError } = await sb
-      .from("payments")
-      .delete()
-      .eq("finance_record_id", id);
+    const [{ error: payError }, { error: vendorPayError }] =
+      await Promise.all([
+        sb.from("payments").delete().eq("finance_record_id", id),
+        sb.from("vendor_payments").delete().eq("finance_record_id", id),
+      ]);
     if (payError) throw new Error(payError.message);
-    const { error: vendorPayError } = await sb
-      .from("vendor_payments")
-      .delete()
-      .eq("finance_record_id", id);
     if (vendorPayError) throw new Error(vendorPayError.message);
     const { error } = await sb.from("finance_records").delete().eq("id", id);
     if (error) throw new Error(error.message);
@@ -1281,9 +1679,12 @@ class SupabaseStore implements Store {
       country?: string | null;
     },
   ): Promise<FinanceRecord> {
-    const record = await this.getRecord(id);
+    const [record, payments, vendorPayments] = await Promise.all([
+      this.getRecord(id),
+      this.listPayments(id),
+      this.listVendorPayments(id),
+    ]);
     if (!record) throw new Error("Record not found.");
-    const payments = await this.listPayments(id);
     const received = sumActivePayments(payments);
     let total = record.total_amount;
     const patch: Record<string, unknown> = {};
@@ -1316,7 +1717,6 @@ class SupabaseStore implements Store {
     // Vendor cost guard (mirrors the total/received guard): the new cost
     // may not be less than the amount already paid to the vendor, and it
     // may not be removed while vendor payments exist.
-    const vendorPayments = await this.listVendorPayments(id);
     const vendorPaid = sumActiveVendorPayments(vendorPayments);
     const newVendorCost =
       data.vendor_cost !== undefined
@@ -1384,6 +1784,8 @@ class SupabaseStore implements Store {
     if (data.date_type !== undefined) patch.date_type = data.date_type;
     if (data.country !== undefined)
       patch.country = data.country?.trim() || null;
+    // Status rides in the same update (speed: no sync + re-read).
+    patch.status = total - received === 0 ? "paid" : "open";
     patch.updated_at = new Date().toISOString();
     const sb = supabaseAdmin();
     let { data: row, error } = await sb
@@ -1402,31 +1804,83 @@ class SupabaseStore implements Store {
         .single());
     }
     if (error) throw new Error(error.message);
-    await this.syncStatus(id);
-    return (await this.getRecord(id)) ?? normalizeRecord(row as FinanceRecord);
+    return normalizeRecord(row as FinanceRecord);
   }
 
   async listPayments(recordId?: string): Promise<Payment[]> {
+    // No recordId = totals-only caller: slim columns (speed). A single
+    // record's history keeps every column.
     let q = supabaseAdmin()
       .from("payments")
+      .select(recordId ? "*" : PAYMENT_SUM_COLS)
+      .order("payment_date", { ascending: false });
+    if (recordId)
+      q = q
+        .order("created_at", { ascending: false })
+        .eq("finance_record_id", recordId);
+    const { data, error } = await q;
+    if (error) throw new Error(error.message);
+    return recordId
+      ? ((data ?? []) as unknown as Payment[])
+      : ((data ?? []) as unknown as Partial<Payment>[]).map(slimPayment);
+  }
+
+  async listPaymentsForType(type: FinanceType): Promise<Payment[]> {
+    // One query, filtered through the record's type (inner join), so a
+    // module page downloads only its own payments, slim columns.
+    const { data, error } = await supabaseAdmin()
+      .from("payments")
+      .select(`${PAYMENT_SUM_COLS},finance_records!inner(type)`)
+      .eq("finance_records.type", type)
+      .order("payment_date", { ascending: false });
+    if (error) throw new Error(error.message);
+    return ((data ?? []) as Array<Partial<Payment>>).map(slimPayment);
+  }
+
+  async listPaymentsForRecords(recordIds: string[]): Promise<Payment[]> {
+    if (recordIds.length === 0) return [];
+    const { data, error } = await supabaseAdmin()
+      .from("payments")
       .select("*")
+      .in("finance_record_id", recordIds)
       .order("payment_date", { ascending: false })
       .order("created_at", { ascending: false });
-    if (recordId) q = q.eq("finance_record_id", recordId);
-    const { data, error } = await q;
     if (error) throw new Error(error.message);
     return (data ?? []) as Payment[];
   }
 
+  async getPayment(id: string): Promise<Payment | null> {
+    const { data, error } = await supabaseAdmin()
+      .from("payments")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return (data as Payment | null) ?? null;
+  }
+
   async addPayment(data: AddPaymentInput): Promise<Payment> {
     const sb = supabaseAdmin();
-    const record = await this.getRecord(data.finance_record_id);
+    // Speed: record, duplicate check and existing payments in ONE
+    // parallel wave instead of three sequential roundtrips. Duplicate
+    // submit returns before the overpayment check, which would
+    // otherwise reject the retry.
+    const [record, existing] = await Promise.all([
+      this.getRecord(data.finance_record_id),
+      this.listPayments(data.finance_record_id),
+    ]);
     if (!record) throw new Error("Record not found.");
-    const existing = await this.listPayments(record.id);
+    // Duplicate submit: the earlier payment is already in this
+    // record's list carrying the same client_key (no extra query).
+    if (data.client_key) {
+      const dup = existing.find((pay) => pay.client_key === data.client_key);
+      if (dup) return dup;
+    }
     assertPaymentAllowed(record, existing, data.amount);
-    const { data: row, error } = await sb
-      .from("payments")
-      .insert({
+    const row = await supabaseInsertIdempotent(
+      sb,
+      "payments",
+      {
         finance_record_id: record.id,
         amount: data.amount,
         payment_date: data.payment_date,
@@ -1434,12 +1888,18 @@ class SupabaseStore implements Store {
         reference: data.reference?.trim() || null,
         note: data.note?.trim() || null,
         status: "active",
-      })
-      .select("*")
-      .single();
-    if (error) throw new Error(error.message);
-    await this.syncStatus(record.id);
-    return row as Payment;
+        client_key: data.client_key || null,
+      },
+      data.client_key,
+    );
+    // Status from figures already in hand — and only written when it
+    // actually changes (a partial payment keeps "open": no update).
+    await this.writeStatusIfChanged(
+      record,
+      record.total_amount -
+        (sumActivePayments(existing) + (row as unknown as Payment).amount),
+    );
+    return row as unknown as Payment;
   }
 
   async voidPayment(id: string, reason: string): Promise<Payment> {
@@ -1454,28 +1914,54 @@ class SupabaseStore implements Store {
     if (!existing) throw new Error("Payment not found.");
     if ((existing as Payment).status === "voided")
       throw new Error("This payment is already voided.");
-    const { data: row, error } = await supabaseAdmin()
-      .from("payments")
-      .update({
-        status: "voided",
-        void_reason: reason.trim(),
-        voided_at: new Date().toISOString(),
-      })
-      .eq("id", id)
-      .select("*")
-      .single();
-    if (error) throw new Error(error.message);
-    await this.syncStatus((row as Payment).finance_record_id);
-    return row as Payment;
+    const recordId = (existing as Payment).finance_record_id;
+    const [update, record, payments] = await Promise.all([
+      supabaseAdmin()
+        .from("payments")
+        .update({
+          status: "voided",
+          void_reason: reason.trim(),
+          voided_at: new Date().toISOString(),
+        })
+        .eq("id", id)
+        .select("*")
+        .single(),
+      this.getRecord(recordId),
+      this.listPayments(recordId),
+    ]);
+    if (update.error) throw new Error(update.error.message);
+    if (record) {
+      // payments was read alongside the void, so subtract this one.
+      const active =
+        sumActivePayments(payments) -
+        ((existing as Payment).status === "active"
+          ? (existing as Payment).amount
+          : 0);
+      await this.writeStatusIfChanged(
+        record,
+        record.total_amount - Math.max(0, active),
+      );
+    }
+    return update.data as Payment;
   }
 
   async listVendors(): Promise<Vendor[]> {
     const { data, error } = await supabaseAdmin()
       .from("vendors")
-      .select("*")
+      .select(VENDOR_COLS)
       .order("name", { ascending: true });
-    if (error) throw new Error(error.message);
-    return ((data ?? []) as Vendor[]).map(normalizeVendor);
+    if (error) {
+      // Contact columns not added yet (vendors delta SQL pending):
+      // fall back to the legacy column set instead of failing.
+      if (!isMissingColumnError(error)) throw new Error(error.message);
+      const legacy = await supabaseAdmin()
+        .from("vendors")
+        .select("id,name,company_name,phone")
+        .order("name", { ascending: true });
+      if (legacy.error) throw new Error(legacy.error.message);
+      return ((legacy.data ?? []) as Partial<Vendor>[]).map(slimVendor);
+    }
+    return ((data ?? []) as Partial<Vendor>[]).map(slimVendor);
   }
 
   async getVendor(id: string): Promise<Vendor | null> {
@@ -1496,8 +1982,8 @@ class SupabaseStore implements Store {
     city?: string | null;
     mobile?: string | null;
     office_address?: string | null;
+    client_key?: string | null;
   }): Promise<Vendor> {
-    const sb = supabaseAdmin();
     const insert = {
       name: data.name.trim(),
       company_name: data.company_name?.trim() || null,
@@ -1506,27 +1992,23 @@ class SupabaseStore implements Store {
       city: data.city?.trim() || null,
       mobile: data.mobile?.trim() || null,
       office_address: data.office_address?.trim() || null,
+      client_key: data.client_key || null,
     };
-    let { data: row, error } = await sb
-      .from("vendors")
-      .insert(insert)
-      .select("*")
-      .single();
-    if (error && isMissingColumnError(error)) {
-      // Contact-detail columns not on this database yet — save the rest.
-      const { email, city, mobile, office_address, ...legacy } = insert;
-      void email;
-      void city;
-      void mobile;
-      void office_address;
-      ({ data: row, error } = await sb
-        .from("vendors")
-        .insert(legacy)
-        .select("*")
-        .single());
-    }
-    if (error) throw new Error(error.message);
-    return normalizeVendor(row as Vendor);
+    // Contact-detail columns may not be on this database yet — the
+    // legacy attempt saves the rest rather than failing.
+    const { email, city, mobile, office_address, ...legacy } = insert;
+    void email;
+    void city;
+    void mobile;
+    void office_address;
+    const row = await supabaseInsertIdempotent(
+      supabaseAdmin(),
+      "vendors",
+      insert,
+      data.client_key,
+      legacy,
+    );
+    return normalizeVendor(row as unknown as Vendor);
   }
 
   async deleteVendor(id: string): Promise<void> {
@@ -1597,13 +2079,31 @@ class SupabaseStore implements Store {
   async listVendorPayments(recordId?: string): Promise<VendorPayment[]> {
     let q = supabaseAdmin()
       .from("vendor_payments")
-      .select("*")
-      .order("payment_date", { ascending: false })
-      .order("created_at", { ascending: false });
-    if (recordId) q = q.eq("finance_record_id", recordId);
+      .select(recordId ? "*" : VENDOR_PAYMENT_SUM_COLS)
+      .order("payment_date", { ascending: false });
+    if (recordId)
+      q = q
+        .order("created_at", { ascending: false })
+        .eq("finance_record_id", recordId);
     const { data, error } = await q;
     if (error) throw new Error(error.message);
-    return (data ?? []) as VendorPayment[];
+    return recordId
+      ? ((data ?? []) as unknown as VendorPayment[])
+      : ((data ?? []) as unknown as Partial<VendorPayment>[]).map(slimVendorPayment);
+  }
+
+  async listVendorPaymentsForType(
+    type: FinanceType,
+  ): Promise<VendorPayment[]> {
+    const { data, error } = await supabaseAdmin()
+      .from("vendor_payments")
+      .select(`${VENDOR_PAYMENT_SUM_COLS},finance_records!inner(type)`)
+      .eq("finance_records.type", type)
+      .order("payment_date", { ascending: false });
+    if (error) throw new Error(error.message);
+    return ((data ?? []) as Array<Partial<VendorPayment>>).map(
+      slimVendorPayment,
+    );
   }
 
   async listVendorPaymentsByVendor(
@@ -1619,11 +2119,38 @@ class SupabaseStore implements Store {
     return (data ?? []) as VendorPayment[];
   }
 
+  async listVendorPaymentsForRecords(
+    recordIds: string[],
+  ): Promise<VendorPayment[]> {
+    if (recordIds.length === 0) return [];
+    const { data, error } = await supabaseAdmin()
+      .from("vendor_payments")
+      .select("*")
+      .in("finance_record_id", recordIds)
+      .order("payment_date", { ascending: false })
+      .order("created_at", { ascending: false });
+    if (error) throw new Error(error.message);
+    return (data ?? []) as VendorPayment[];
+  }
+
+  async getVendorPayment(id: string): Promise<VendorPayment | null> {
+    const { data, error } = await supabaseAdmin()
+      .from("vendor_payments")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return (data as VendorPayment | null) ?? null;
+  }
+
   async addVendorPayment(
     data: AddVendorPaymentInput,
   ): Promise<VendorPayment> {
     const sb = supabaseAdmin();
-    const record = await this.getRecord(data.finance_record_id);
+    const [record, existing] = await Promise.all([
+      this.getRecord(data.finance_record_id),
+      this.listVendorPayments(data.finance_record_id),
+    ]);
     if (!record) throw new Error("Record not found.");
     if (!record.vendor_id)
       throw new Error(
@@ -1633,11 +2160,17 @@ class SupabaseStore implements Store {
       throw new Error(
         "This record has no vendor cost. Add a vendor cost to the record first.",
       );
-    const existing = await this.listVendorPayments(record.id);
+    // Duplicate submit returns before the overpayment check; the
+    // earlier payment is already in this record's list by client_key.
+    if (data.client_key) {
+      const dup = existing.find((pay) => pay.client_key === data.client_key);
+      if (dup) return dup;
+    }
     assertVendorPaymentAllowed(record, existing, data.amount);
-    const { data: row, error } = await sb
-      .from("vendor_payments")
-      .insert({
+    const row = await supabaseInsertIdempotent(
+      sb,
+      "vendor_payments",
+      {
         finance_record_id: record.id,
         vendor_id: record.vendor_id,
         amount: data.amount,
@@ -1646,11 +2179,11 @@ class SupabaseStore implements Store {
         reference: data.reference?.trim() || null,
         note: data.note?.trim() || null,
         status: "active",
-      })
-      .select("*")
-      .single();
-    if (error) throw new Error(error.message);
-    return row as VendorPayment;
+        client_key: data.client_key || null,
+      },
+      data.client_key,
+    );
+    return row as unknown as VendorPayment;
   }
 
   async voidVendorPayment(
@@ -1682,19 +2215,22 @@ class SupabaseStore implements Store {
     return row as VendorPayment;
   }
 
-  /** 'paid' when the remaining balance is zero, 'open' otherwise. */
-  private async syncStatus(recordId: string): Promise<void> {
-    const record = await this.getRecord(recordId);
-    if (!record) return;
-    const payments = await this.listPayments(recordId);
-    const remaining = record.total_amount - sumActivePayments(payments);
+  /** Write 'paid'/'open' from a remaining balance the caller already
+   *  knows (speed: the old syncStatus re-read record + payments =
+   *  3 roundtrips after every payment save). */
+  private async writeStatusIfChanged(
+    record: FinanceRecord,
+    remaining: number,
+  ): Promise<void> {
+    const next = remaining === 0 ? "paid" : "open";
+    if (record.status === next) return; // no roundtrip when unchanged
     const { error } = await supabaseAdmin()
       .from("finance_records")
       .update({
-        status: remaining === 0 ? "paid" : "open",
+        status: next,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", recordId);
+      .eq("id", record.id);
     if (error) throw new Error(error.message);
   }
 
@@ -1709,19 +2245,20 @@ class SupabaseStore implements Store {
   }
 
   async addExpense(data: AddExpenseInput): Promise<Expense> {
-    const { data: row, error } = await supabaseAdmin()
-      .from("expenses")
-      .insert({
+    const row = await supabaseInsertIdempotent(
+      supabaseAdmin(),
+      "expenses",
+      {
         name: data.name.trim(),
         amount: data.amount,
         expense_date: data.expense_date,
         category: data.category,
         description: data.description?.trim() || null,
-      })
-      .select("*")
-      .single();
-    if (error) throw new Error(error.message);
-    return row as Expense;
+        client_key: data.client_key || null,
+      },
+      data.client_key,
+    );
+    return row as unknown as Expense;
   }
 
   async deleteExpense(id: string): Promise<void> {

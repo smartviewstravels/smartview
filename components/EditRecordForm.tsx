@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useSubmitGuard } from "@/components/submitGuard";
 import { updateRecord } from "@/app/actions/finance";
 import RecordDetailsFields from "@/components/RecordDetailsFields";
 import type { Customer, FinanceRecord, Vendor } from "@/lib/types";
@@ -39,14 +40,22 @@ export default function EditRecordForm({
   );
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const guard = useSubmitGuard();
 
   async function handleSubmit(formData: FormData): Promise<void> {
+    if (!guard.begin()) return;
     setPending(true);
     setError(null);
-    const result = await updateRecord(formData);
-    setPending(false);
-    if (result.ok) setOpen(false);
-    else setError(result.error ?? "Could not save the record.");
+    try {
+      const result = await updateRecord(formData);
+      if (result.ok) setOpen(false);
+      else setError(result.error ?? "Could not save the record.");
+    } catch {
+      setError("Could not save the record. Check the connection and try again.");
+    } finally {
+      guard.end();
+      setPending(false);
+    }
   }
 
   const combinedTotal =

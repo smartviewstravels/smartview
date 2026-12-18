@@ -4,24 +4,29 @@ import { useActionState } from "react";
 import { addExpense } from "@/app/actions/finance";
 import { todayPKT } from "@/lib/format";
 import { EXPENSE_CATEGORIES } from "@/lib/types";
+import { useSubmitGuard } from "@/components/submitGuard";
 
 type FormState = { ok: boolean; error?: string };
 
-async function submitExpense(
-  _prev: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  return addExpense(formData);
-}
-
 export default function ExpenseForm() {
+  const guard = useSubmitGuard();
   const [state, formAction, pending] = useActionState<FormState, FormData>(
-    submitExpense,
+    async (prev, formData) => {
+      if (!guard.begin()) return prev;
+      try {
+        const result = await addExpense(formData);
+        if (result.ok) guard.renewKey();
+        return result;
+      } finally {
+        guard.end();
+      }
+    },
     { ok: false },
   );
 
   return (
     <form action={formAction}>
+      <input type="hidden" name="client_key" value={guard.clientKey} />
       {state.error && <p className="error">{state.error}</p>}
       {state.ok && <p className="success">Expense saved.</p>}
       <div className="form-row">

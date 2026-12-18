@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { createVendor, updateVendor } from "@/app/actions/finance";
 import type { Vendor } from "@/lib/types";
+import { useSubmitGuard } from "@/components/submitGuard";
 
 interface VendorFormProps {
   /** When given, the modal edits this vendor; otherwise it adds a new one. */
@@ -18,17 +19,27 @@ export default function VendorForm({ vendor }: VendorFormProps) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const guard = useSubmitGuard();
   const editing = vendor !== undefined;
 
   async function handleSubmit(formData: FormData): Promise<void> {
+    if (!guard.begin()) return;
     setPending(true);
     setError(null);
-    const result = editing
-      ? await updateVendor(formData)
-      : await createVendor(formData);
-    setPending(false);
-    if (result.ok) setOpen(false);
-    else setError(result.error ?? "Could not save the vendor.");
+    try {
+      const result = editing
+        ? await updateVendor(formData)
+        : await createVendor(formData);
+      if (result.ok) {
+        guard.renewKey();
+        setOpen(false);
+      } else setError(result.error ?? "Could not save the vendor.");
+    } catch {
+      setError("Could not save the vendor. Check the connection and try again.");
+    } finally {
+      guard.end();
+      setPending(false);
+    }
   }
 
   const idSuffix = vendor?.id ?? "new";
@@ -60,6 +71,7 @@ export default function VendorForm({ vendor }: VendorFormProps) {
             {error && <p className="error">{error}</p>}
 
             <form action={handleSubmit}>
+              <input type="hidden" name="client_key" value={guard.clientKey} />
               {vendor && (
                 <input type="hidden" name="vendor_id" value={vendor.id} />
               )}

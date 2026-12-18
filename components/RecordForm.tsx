@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { createRecord } from "@/app/actions/finance";
 import RecordDetailsFields from "@/components/RecordDetailsFields";
+import { useSubmitGuard } from "@/components/submitGuard";
 import type { Customer, FinanceType, Vendor } from "@/lib/types";
 import { FINANCE_TYPE_LABELS } from "@/lib/types";
 import { todayPKT } from "@/lib/format";
@@ -32,20 +33,31 @@ export default function RecordForm({ type, customers, vendors }: RecordFormProps
   const [vendorCost, setVendorCost] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const guard = useSubmitGuard();
 
   // Plain client-side submit: no useEffect, so the modal closes here on
   // success and the error stays visible on failure.
   async function handleSubmit(formData: FormData): Promise<void> {
+    // Synchronous guard: extra clicks while saving are ignored, and the
+    // client_key makes the server save this entry only once.
+    if (!guard.begin()) return;
     setPending(true);
     setError(null);
-    const result = await createRecord(formData);
-    setPending(false);
-    if (result.ok) {
-      setOpen(false);
-      setVendorId("");
-      setVendorReference("");
-      setVendorCost("");
-    } else setError(result.error ?? "Could not save the record.");
+    try {
+      const result = await createRecord(formData);
+      if (result.ok) {
+        guard.renewKey();
+        setOpen(false);
+        setVendorId("");
+        setVendorReference("");
+        setVendorCost("");
+      } else setError(result.error ?? "Could not save the record.");
+    } catch {
+      setError("Could not save the record. Check the connection and try again.");
+    } finally {
+      guard.end();
+      setPending(false);
+    }
   }
 
   const combinedTotal =
@@ -79,6 +91,7 @@ export default function RecordForm({ type, customers, vendors }: RecordFormProps
 
             <form action={handleSubmit}>
               <input type="hidden" name="type" value={type} />
+              <input type="hidden" name="client_key" value={guard.clientKey} />
 
               <div className="field">
                 <label htmlFor="customer-mode">Customer</label>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useSubmitGuard } from "@/components/submitGuard";
 import { updateCustomer } from "@/app/actions/finance";
 import type { Customer } from "@/lib/types";
 
@@ -13,14 +14,22 @@ export default function EditCustomerForm({
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const guard = useSubmitGuard();
 
   async function handleSubmit(formData: FormData): Promise<void> {
+    if (!guard.begin()) return;
     setPending(true);
     setError(null);
-    const result = await updateCustomer(formData);
-    setPending(false);
-    if (result.ok) setOpen(false);
-    else setError(result.error ?? "Could not save the customer.");
+    try {
+      const result = await updateCustomer(formData);
+      if (result.ok) setOpen(false);
+      else setError(result.error ?? "Could not save the customer.");
+    } catch {
+      setError("Could not save the customer. Check the connection and try again.");
+    } finally {
+      guard.end();
+      setPending(false);
+    }
   }
 
   return (

@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
+import { useSubmitGuard } from "@/components/submitGuard";
 import {
   deleteCustomer,
   deleteExpense,
@@ -58,8 +59,16 @@ interface DeleteButtonProps {
  */
 export default function DeleteButton({ kind, id, returnTo }: DeleteButtonProps) {
   const [confirming, setConfirming] = useState(false);
+  const guard = useSubmitGuard();
   const [state, formAction, pending] = useActionState<FormState, FormData>(
-    submitDelete,
+    async (prev, formData) => {
+      if (!guard.begin()) return prev;
+      try {
+        return await submitDelete(prev, formData);
+      } finally {
+        guard.end();
+      }
+    },
     { ok: false },
   );
 

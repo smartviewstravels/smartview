@@ -2,6 +2,7 @@
 
 import { useActionState, useState } from "react";
 import { voidPayment, voidVendorPayment } from "@/app/actions/finance";
+import { useSubmitGuard } from "@/components/submitGuard";
 
 type FormState = { ok: boolean; error?: string };
 
@@ -34,8 +35,19 @@ export default function VoidPaymentForm({
   kind = "payment",
 }: VoidPaymentFormProps) {
   const [showReason, setShowReason] = useState(false);
+  const guard = useSubmitGuard();
   const [state, formAction, pending] = useActionState<FormState, FormData>(
-    kind === "vendor" ? submitVendorVoid : submitVoid,
+    async (prev, formData) => {
+      if (!guard.begin()) return prev;
+      try {
+        return await (kind === "vendor" ? submitVendorVoid : submitVoid)(
+          prev,
+          formData,
+        );
+      } finally {
+        guard.end();
+      }
+    },
     { ok: false },
   );
 
