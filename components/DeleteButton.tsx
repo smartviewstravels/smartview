@@ -5,19 +5,26 @@ import { useSubmitGuard } from "@/components/submitGuard";
 import {
   deleteCustomer,
   deleteExpense,
+  deleteOpeningBalance,
   deleteRecord,
   deleteVendor,
 } from "@/app/actions/finance";
 
 type FormState = { ok: boolean; error?: string };
 
-export type DeleteKind = "record" | "expense" | "customer" | "vendor";
+export type DeleteKind =
+  | "record"
+  | "expense"
+  | "customer"
+  | "vendor"
+  | "opening";
 
 const ID_FIELD: Record<DeleteKind, string> = {
   record: "record_id",
   expense: "expense_id",
   customer: "customer_id",
   vendor: "vendor_id",
+  opening: "opening_balance_id",
 };
 
 const NOUN: Record<DeleteKind, string> = {
@@ -25,6 +32,7 @@ const NOUN: Record<DeleteKind, string> = {
   expense: "expense",
   customer: "customer",
   vendor: "vendor",
+  opening: "opening balance",
 };
 
 function submitDelete(
@@ -39,7 +47,9 @@ function submitDelete(
         ? deleteExpense
         : kind === "vendor"
           ? deleteVendor
-          : deleteCustomer;
+          : kind === "opening"
+            ? deleteOpeningBalance
+            : deleteCustomer;
   return action(formData);
 }
 

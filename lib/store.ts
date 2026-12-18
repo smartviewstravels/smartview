@@ -29,6 +29,8 @@ import type {
   ExpenseCategory,
   FinanceRecord,
   FinanceType,
+  OpeningAccount,
+  OpeningBalance,
   Payment,
   PaymentMethod,
   Profile,
@@ -112,6 +114,14 @@ export interface AddExpenseInput {
   expense_date: string; // YYYY-MM-DD
   category: ExpenseCategory;
   description?: string | null;
+}
+
+export interface AddOpeningBalanceInput {
+  client_key?: string | null;
+  amount: number;
+  balance_date: string; // YYYY-MM-DD
+  account: OpeningAccount;
+  note?: string | null;
 }
 
 export interface Store {
@@ -237,6 +247,16 @@ export interface Store {
     },
   ): Promise<Customer>;
 
+  listOpeningBalances(): Promise<OpeningBalance[]>;
+  addOpeningBalance(data: AddOpeningBalanceInput): Promise<OpeningBalance>;
+  /** Edit an opening balance; cash balance re-derives from the list. */
+  updateOpeningBalance(
+    id: string,
+    data: AddOpeningBalanceInput,
+  ): Promise<OpeningBalance>;
+  /** Delete an opening balance; its amount leaves the cash balance. */
+  deleteOpeningBalance(id: string): Promise<void>;
+
   listProfiles(): Promise<Profile[]>;
 
   listVendors(): Promise<Vendor[]>;
@@ -295,6 +315,7 @@ export interface LocalDb {
   finance_records: FinanceRecord[];
   payments: Payment[];
   expenses: Expense[];
+  opening_balances: OpeningBalance[];
   vendors: Vendor[];
   vendor_payments: VendorPayment[];
   profiles: Profile[];
@@ -315,6 +336,7 @@ export function emptyLocalDb(): LocalDb {
     finance_records: [],
     payments: [],
     expenses: [],
+    opening_balances: [],
     vendors: [],
     vendor_payments: [],
     profiles: [],
@@ -385,6 +407,25 @@ function normalizeVendor(row: Vendor): Vendor {
 
 /** True when Supabase rejected a write because a booking-detail column
  *  does not exist yet (the fields SQL has not run on that database). */
+/** True when a table does not exist yet (its setup SQL has not run). */
+function isMissingTableError(error: { code?: string; message?: string }): boolean {
+  if (error.code === "PGRST205" || error.code === "42P01") return true;
+  const msg = (error.message ?? "").toLowerCase();
+  return msg.includes("opening_balances") &&
+    (msg.includes("does not exist") || msg.includes("could not find") || msg.includes("schema cache"));
+}
+
+/** Plain message when opening balance is saved before its SQL has run. */
+function openingBalanceSqlError(err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (isMissingTableError({ message: msg })) {
+    return new Error(
+      "Opening balance table is not set up yet. Run the opening-balance SQL in Supabase once, then save again.",
+    );
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
+
 function isMissingColumnError(error: { code?: string; message?: string }): boolean {
   if (error.code === "PGRST204" || error.code === "42703") return true;
   const msg = (error.message ?? "").toLowerCase();
@@ -1181,6 +1222,72 @@ class LocalStore implements Store {
     expense.description = data.description?.trim() || null;
     await writeLocalDb(db);
     return expense;
+  }
+
+  async listOpeningBalances(): Promise<OpeningBalance[]> {
+    const db = await readLocalDb();
+    return (db.opening_balances ?? [])
+      .slice()
+      .sort((a, b) =>
+        a.balance_date === b.balance_date
+          ? a.created_at < b.created_at
+            ? 1
+            : -1
+          : a.balance_date < b.balance_date
+            ? 1
+            : -1,
+      );
+  }
+
+  async addOpeningBalance(
+    data: AddOpeningBalanceInput,
+  ): Promise<OpeningBalance> {
+    const db = await readLocalDb();
+    db.opening_balances ??= [];
+    if (data.client_key) {
+      const existing = db.opening_balances.find(
+        (o) => o.client_key === data.client_key,
+      );
+      if (existing) return existing;
+    }
+    const row: OpeningBalance = {
+      id: randomUUID(),
+      client_key: data.client_key || null,
+      amount: data.amount,
+      balance_date: data.balance_date,
+      account: data.account,
+      note: data.note?.trim() || null,
+      created_at: nowISO(),
+      updated_at: nowISO(),
+    };
+    db.opening_balances.push(row);
+    await writeLocalDb(db);
+    return row;
+  }
+
+  async updateOpeningBalance(
+    id: string,
+    data: AddOpeningBalanceInput,
+  ): Promise<OpeningBalance> {
+    const db = await readLocalDb();
+    const row = (db.opening_balances ?? []).find((o) => o.id === id);
+    if (!row) throw new Error("Opening balance not found.");
+    row.amount = data.amount;
+    row.balance_date = data.balance_date;
+    row.account = data.account;
+    row.note = data.note?.trim() || null;
+    row.updated_at = nowISO();
+    await writeLocalDb(db);
+    return row;
+  }
+
+  async deleteOpeningBalance(id: string): Promise<void> {
+    const db = await readLocalDb();
+    db.opening_balances ??= [];
+    const index = db.opening_balances.findIndex((o) => o.id === id);
+    if (index === -1) throw new Error("Opening balance not found.");
+    db.opening_balances.splice(index, 1);
+    await writeLocalDb(db);
   }
 
   async listProfiles(): Promise<Profile[]> {
@@ -2284,6 +2391,71 @@ class SupabaseStore implements Store {
       .single();
     if (error) throw new Error(error.message);
     return row as Expense;
+  }
+
+  async listOpeningBalances(): Promise<OpeningBalance[]> {
+    const { data, error } = await supabaseAdmin()
+      .from("opening_balances")
+      .select("*")
+      .order("balance_date", { ascending: false })
+      .order("created_at", { ascending: false });
+    // Table not created yet (opening-balance SQL pending): the app must
+    // keep working with no opening balance until the SQL runs.
+    if (error) {
+      if (isMissingTableError(error)) return [];
+      throw new Error(error.message);
+    }
+    return (data ?? []) as OpeningBalance[];
+  }
+
+  async addOpeningBalance(
+    data: AddOpeningBalanceInput,
+  ): Promise<OpeningBalance> {
+    try {
+      const row = await supabaseInsertIdempotent(
+        supabaseAdmin(),
+        "opening_balances",
+        {
+          amount: data.amount,
+          balance_date: data.balance_date,
+          account: data.account,
+          note: data.note?.trim() || null,
+          client_key: data.client_key || null,
+        },
+        data.client_key,
+      );
+      return row as unknown as OpeningBalance;
+    } catch (err) {
+      throw openingBalanceSqlError(err);
+    }
+  }
+
+  async updateOpeningBalance(
+    id: string,
+    data: AddOpeningBalanceInput,
+  ): Promise<OpeningBalance> {
+    const { data: row, error } = await supabaseAdmin()
+      .from("opening_balances")
+      .update({
+        amount: data.amount,
+        balance_date: data.balance_date,
+        account: data.account,
+        note: data.note?.trim() || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", id)
+      .select("*")
+      .single();
+    if (error) throw openingBalanceSqlError(new Error(error.message));
+    return row as OpeningBalance;
+  }
+
+  async deleteOpeningBalance(id: string): Promise<void> {
+    const { error } = await supabaseAdmin()
+      .from("opening_balances")
+      .delete()
+      .eq("id", id);
+    if (error) throw openingBalanceSqlError(new Error(error.message));
   }
 
   async listProfiles(): Promise<Profile[]> {

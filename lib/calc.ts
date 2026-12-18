@@ -6,13 +6,18 @@
 //   pending  = total_amount - received
 //   profit   = total received - total expenses - vendor payments
 //   pending is NEVER counted as profit.
+//   opening balance (owner capital put in before starting) is starting
+//   cash only: cash balance = opening + received - expenses - vendor
+//   payments. It is NEVER income and NEVER counted in profit.
 //   vendor pending is a liability in the vendor ledger only, never in P&L.
 
 import type {
+  CashSummary,
   Customer,
   Expense,
   FinanceRecord,
   FinanceType,
+  OpeningBalance,
   Payment,
   RecordWithTotals,
   ReminderItem,
@@ -215,4 +220,29 @@ export function getReminders(
 /** Due date one week from today — used as the default next payment date. */
 export function defaultDueDate(): string {
   return addDays(todayPKT(), 7);
+}
+
+/**
+ * Cash position, all time (opening capital has no period):
+ *   cash balance = opening balance + received - expenses - vendor payments
+ * Opening balance is the owner's starting capital, so it raises the cash
+ * in hand without touching profit — daily entries then circulate from it.
+ */
+export function computeCashSummary(
+  allPayments: Payment[],
+  expenses: Expense[],
+  vendorPayments: VendorPayment[],
+  openingBalances: OpeningBalance[],
+): CashSummary {
+  const openingBalance = openingBalances.reduce((s, o) => s + o.amount, 0);
+  const cashIn = sumActivePayments(allPayments);
+  const cashOut =
+    expenses.reduce((s, e) => s + e.amount, 0) +
+    sumActiveVendorPayments(vendorPayments);
+  return {
+    openingBalance,
+    cashIn,
+    cashOut,
+    cashBalance: openingBalance + cashIn - cashOut,
+  };
 }

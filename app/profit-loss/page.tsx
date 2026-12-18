@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { requireAdmin } from "@/lib/auth";
 import { loadAll } from "@/components/data";
-import { computeTotals, type Period } from "@/lib/calc";
+import { computeCashSummary, computeTotals, type Period } from "@/lib/calc";
 import { formatPKR } from "@/lib/format";
 import { FINANCE_TYPES, FINANCE_TYPE_LABELS } from "@/lib/types";
 
@@ -25,13 +25,21 @@ export default async function ProfitLossPage({
       ? rawPeriod
       : "all";
 
-  const { records, payments, expenses, vendorPayments } = await loadAll();
+  const { records, payments, expenses, openingBalances, vendorPayments } =
+    await loadAll();
   const totals = computeTotals(
     records,
     payments,
     expenses,
     period,
     vendorPayments,
+  );
+  // Cash position is always all time: opening capital has no period.
+  const cash = computeCashSummary(
+    payments,
+    expenses,
+    vendorPayments,
+    openingBalances,
   );
 
   return (
@@ -86,7 +94,23 @@ export default async function ProfitLossPage({
           </div>
           <div className="stat-value">{formatPKR(totals.profit)}</div>
           <div className="note">
-            Received minus expenses minus vendor payments.
+            Received minus expenses minus vendor payments. Opening balance
+            is not counted here.
+          </div>
+        </div>
+        <div className="card">
+          <div className="stat-label">Opening Balance (All Time)</div>
+          <div className="stat-value">{formatPKR(cash.openingBalance)}</div>
+          <div className="note">
+            Capital put in before starting. Starting cash only, excluded
+            from profit above.
+          </div>
+        </div>
+        <div className="card accent-green">
+          <div className="stat-label">Cash Balance (All Time)</div>
+          <div className="stat-value">{formatPKR(cash.cashBalance)}</div>
+          <div className="note">
+            Opening balance + received − expenses − vendor payments.
           </div>
         </div>
       </div>

@@ -185,6 +185,29 @@ export interface VendorPayment {
   created_at: string;
 }
 
+/** Where opening capital sits. */
+export type OpeningAccount = "Cash" | "Bank";
+
+export const OPENING_ACCOUNTS: OpeningAccount[] = ["Cash", "Bank"];
+
+/**
+ * Opening balance: capital the owner put into the business before
+ * starting entries (e.g. PKR 500,000). It is starting cash, NOT income:
+ * it counts in the cash balance and never in profit.
+ */
+export interface OpeningBalance {
+  id: string;
+  amount: number;
+  /** YYYY-MM-DD */
+  balance_date: string;
+  account: OpeningAccount;
+  note: string | null;
+  /** Idempotency key from the add form; one key = one entry (duplicate guard). */
+  client_key?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Profile {
   id: string;
   email: string;
@@ -222,6 +245,15 @@ export interface Totals {
   totalVendorPayments: number;
   profit: number;
   byType: Record<FinanceType, TypeTotals>;
+}
+
+/** Cash position (all time). Opening capital is in cash, never in profit. */
+export interface CashSummary {
+  openingBalance: number;
+  cashIn: number;
+  cashOut: number;
+  /** openingBalance + cashIn - cashOut */
+  cashBalance: number;
 }
 
 export interface ReminderItem {

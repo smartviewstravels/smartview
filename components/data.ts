@@ -10,6 +10,7 @@ import type {
   Expense,
   FinanceRecord,
   FinanceType,
+  OpeningBalance,
   Payment,
   RecordWithTotals,
   Vendor,
@@ -21,6 +22,7 @@ export interface LoadedData {
   records: RecordWithTotals[];
   payments: Payment[];
   expenses: Expense[];
+  openingBalances: OpeningBalance[];
   vendors: Vendor[];
   vendorPayments: VendorPayment[];
 }
@@ -58,20 +60,29 @@ function enrich(
 /** Dashboard / Profit & Loss: genuinely needs everything. */
 export async function loadAll(): Promise<LoadedData> {
   const store = getStore();
-  const [customers, rawRecords, payments, expenses, vendors, vendorPayments] =
-    await Promise.all([
-      store.listCustomers(),
-      store.listRecordsSlim(),
-      store.listPayments(),
-      store.listExpenses(),
-      store.listVendors(),
-      store.listVendorPayments(),
-    ]);
+  const [
+    customers,
+    rawRecords,
+    payments,
+    expenses,
+    openingBalances,
+    vendors,
+    vendorPayments,
+  ] = await Promise.all([
+    store.listCustomers(),
+    store.listRecordsSlim(),
+    store.listPayments(),
+    store.listExpenses(),
+    store.listOpeningBalances(),
+    store.listVendors(),
+    store.listVendorPayments(),
+  ]);
   return {
     customers,
     records: enrich(rawRecords, customers, payments, vendors, vendorPayments),
     payments,
     expenses,
+    openingBalances,
     vendors,
     vendorPayments,
   };

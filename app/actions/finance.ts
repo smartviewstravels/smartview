@@ -15,10 +15,12 @@ import {
   DATE_TYPES,
   EXPENSE_CATEGORIES,
   FINANCE_TYPES,
+  OPENING_ACCOUNTS,
   PAYMENT_METHODS,
   type DateType,
   type ExpenseCategory,
   type FinanceType,
+  type OpeningAccount,
   type PaymentMethod,
 } from "@/lib/types";
 
@@ -870,6 +872,90 @@ export async function updateExpense(formData: FormData): Promise<ActionResult> {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Opening balance (owner capital put in before starting entries).
+// Starting cash only — never income, never profit. Cash balance on the
+// dashboard / P&L re-derives from these rows, so edit/delete reverses
+// the effect automatically.
+// ---------------------------------------------------------------------------
+
+function openingBalanceInput(formData: FormData):
+  | { error: string }
+  | { amount: number; balance_date: string; account: OpeningAccount; note: string | null } {
+  const amount = num(formData, "amount");
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { error: "Opening balance amount must be more than zero." };
+  }
+  const balanceDate = str(formData, "balance_date") || todayPKT();
+  if (!isDate(balanceDate)) return { error: "Date must be a valid date." };
+  const account = str(formData, "account") as OpeningAccount;
+  if (!OPENING_ACCOUNTS.includes(account)) {
+    return { error: "Please choose Cash or Bank." };
+  }
+  return {
+    amount,
+    balance_date: balanceDate,
+    account,
+    note: str(formData, "note") || null,
+  };
+}
+
+function revalidateOpeningPages(): void {
+  revalidatePath("/");
+  revalidatePath("/profit-loss");
+}
+
+async function addOpeningBalanceInner(
+  formData: FormData,
+): Promise<ActionResult> {
+  await requireAdmin();
+  const input = openingBalanceInput(formData);
+  if ("error" in input) return fail(input.error);
+  try {
+    const row = await getStore().addOpeningBalance({
+      client_key: clientKey(formData),
+      ...input,
+    });
+    revalidateOpeningPages();
+    return { ok: true, id: row.id };
+  } catch (err) {
+    return fail(errorMessage(err));
+  }
+}
+
+export async function updateOpeningBalance(
+  formData: FormData,
+): Promise<ActionResult> {
+  await requireAdmin();
+  const id = str(formData, "opening_balance_id") || str(formData, "id");
+  if (!id) return fail("Opening balance is required.");
+  const input = openingBalanceInput(formData);
+  if ("error" in input) return fail(input.error);
+  try {
+    await getStore().updateOpeningBalance(id, input);
+    revalidateOpeningPages();
+    return { ok: true, id };
+  } catch (err) {
+    return fail(errorMessage(err));
+  }
+}
+
+export async function deleteOpeningBalance(
+  formData: FormData,
+): Promise<ActionResult> {
+  await requireAdmin();
+  const id = str(formData, "opening_balance_id") || str(formData, "id");
+  if (!id) return fail("Opening balance is required.");
+  try {
+    await getStore().deleteOpeningBalance(id);
+    revalidateOpeningPages();
+    return { ok: true };
+  } catch (err) {
+    return fail(errorMessage(err));
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Create actions, wrapped in the duplicate guard. The inner functions
 // above do the work; these exports make sure one client_key can only
@@ -892,4 +978,9 @@ export async function addVendorPayment(formData: FormData): Promise<ActionResult
 }
 export async function addExpense(formData: FormData): Promise<ActionResult> {
   return runCreateOnce("addExpense", formData, () => addExpenseInner(formData));
+}
+export async function addOpeningBalance(formData: FormData): Promise<ActionResult> {
+  return runCreateOnce("addOpeningBalance", formData, () =>
+    addOpeningBalanceInner(formData),
+  );
 }

@@ -127,7 +127,7 @@ async function main() {
     const chatbot = require(path.join(OUT_DIR, "chatbot.js"));
     const format = require(path.join(OUT_DIR, "format.js"));
     const { getStore, readLocalDb } = storeLib;
-    const { computeTotals, getReminders, recordPending, sumActivePayments, withTotals } = calc;
+    const { computeCashSummary, computeTotals, getReminders, recordPending, sumActivePayments, withTotals } = calc;
     const { answerQuestion } = chatbot;
     const { formatPKR, todayPKT, addDays } = format;
 
@@ -354,6 +354,48 @@ async function main() {
     const recEditAfter = await store.updateRecord(recEdit.id, { total_amount: 80000 });
     check("Edit record total up", recEditAfter.total_amount, 80000);
     check("Edit record total up keeps pending", recEditAfter.total_amount - 20000, 60000);
+
+    // ---- Phase E: opening balance (starting capital, never profit) ----
+    await resetDb();
+    const opening = await store.addOpeningBalance({
+      amount: 500000, balance_date: today, account: "Cash",
+      note: "Capital before starting", client_key: "verify-opening-1",
+    });
+    // Same client_key again (rapid clicks) = same entry, no duplicate.
+    const openingDup = await store.addOpeningBalance({
+      amount: 500000, balance_date: today, account: "Cash",
+      client_key: "verify-opening-1",
+    });
+    check("Opening duplicate guard same entry", openingDup.id, opening.id);
+    check("Opening list count", (await store.listOpeningBalances()).length, 1);
+    // Sale: record 100,000, received 80,000; expense 10,000.
+    const custH = await store.createCustomer({ name: "Demo Verify Opening" });
+    const recOpen = await store.createRecord({ customer_id: custH.id, type: "umrah", total_amount: 100000 });
+    await store.addPayment({ finance_record_id: recOpen.id, amount: 80000, payment_date: today, method: "Cash" });
+    await store.addExpense({ name: "Demo Opening Expense", amount: 10000, expense_date: today, category: "Office" });
+    let snapE = await snapshot();
+    let cashE = computeCashSummary(
+      snapE.payments, snapE.expenses, [], await store.listOpeningBalances(),
+    );
+    check("Opening balance total", cashE.openingBalance, 500000);
+    check("Cash = 500,000 + 80,000 - 10,000", cashE.cashBalance, 570000);
+    check("Profit excludes opening (80,000 - 10,000)", snapE.totalsAll.profit, 70000);
+    // Edit opening 500,000 -> 600,000: cash moves, profit does not.
+    await store.updateOpeningBalance(opening.id, {
+      amount: 600000, balance_date: today, account: "Bank",
+    });
+    cashE = computeCashSummary(
+      snapE.payments, snapE.expenses, [], await store.listOpeningBalances(),
+    );
+    check("Edit opening moves cash", cashE.cashBalance, 670000);
+    check("Edit opening keeps profit", (await snapshot()).totalsAll.profit, 70000);
+    // Delete opening: cash falls back to received - expenses, profit same.
+    await store.deleteOpeningBalance(opening.id);
+    cashE = computeCashSummary(
+      snapE.payments, snapE.expenses, [], await store.listOpeningBalances(),
+    );
+    check("Delete opening reverses cash", cashE.cashBalance, 70000);
+    check("Delete opening keeps profit", (await snapshot()).totalsAll.profit, 70000);
   } finally {
     await restoreDb(hadBackup);
   }
